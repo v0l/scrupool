@@ -38,6 +38,7 @@ pub fn build_router(coord: Arc<PoolCoordinator>) -> Router {
         .route("/api/v1/history", get(history_handler))
         .route("/api/v1/miner/{address}", get(miner_handler))
         .route("/api/v1/miner/{address}/history", get(miner_history_handler))
+        .route("/api/v1/miner/{address}/earnings", get(miner_earnings_handler))
         .with_state(coord)
 }
 
@@ -112,6 +113,16 @@ async fn miner_history_handler(
         .clamp(2, HISTORY_MAX_POINTS);
     match coord.miner_history(address.trim(), range, points) {
         Some(h) => Json(h).into_response(),
+        None => (StatusCode::BAD_REQUEST, "invalid address").into_response(),
+    }
+}
+
+async fn miner_earnings_handler(
+    State(coord): State<Arc<PoolCoordinator>>,
+    Path(address): Path<String>,
+) -> impl IntoResponse {
+    match coord.miner_earnings(address.trim(), 50) {
+        Some(e) => Json(e).into_response(),
         None => (StatusCode::BAD_REQUEST, "invalid address").into_response(),
     }
 }

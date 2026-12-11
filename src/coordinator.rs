@@ -24,8 +24,9 @@ use tokio::sync::{broadcast, Semaphore};
 
 use crate::config::PoolConfig;
 use crate::ledger::{
-    aggregate_rates, aligned_window, downsample_history, history_bucket, series_start, sum_buckets,
-    BlockStatus, HistorySample, MinerAccount, PayoutRecord, PoolBlockRecord, PoolLedger, RatePoint,
+    aggregate_rates, aligned_window, downsample_history, history_bucket, miner_block_earnings,
+    miner_payout_entries, series_start, sum_buckets, BlockStatus, HistorySample, MinerAccount,
+    MinerBlockEarning, MinerPayoutEntry, PayoutRecord, PoolBlockRecord, PoolLedger, RatePoint,
     WorkBucket, WORKER_WORK_RETENTION_SECS,
 };
 
@@ -177,6 +178,14 @@ pub struct PoolStatsResponse {
 pub struct WorkerHistoryDto {
     pub worker_name: String,
     pub points: Vec<RatePoint>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MinerEarningsResponse {
+    pub address: String,
+    pub fee_bps: u16,
+    pub blocks: Vec<MinerBlockEarning>,
+    pub payouts: Vec<MinerPayoutEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1791,6 +1800,27 @@ impl PoolCoordinator {
             estimated_pplns_share_pct,
             estimated_next_block_grains,
         }
+    }
+
+    pub fn miner_earnings(&self, address: &str, limit: usize) -> Option<MinerEarningsResponse> {
+        let canon = canonicalize_pool_address(address, self.config.network).ok()?;
+        let blocks = self.ledger.list_blocks().unwrap_or_default();
+        let mut earnings = miner_block_earnings(
+            &blocks,
+            &canon,
+            self.config.fee_bps,
+            self.active_fee_address().is_some(),
+        );
+        earnings.truncate(limit);
+        let payouts = self.ledger.list_payouts(usize::MAX).unwrap_or_default();
+        let mut entries = miner_payout_entries(&payouts, &canon);
+        entries.truncate(limit);
+        Some(MinerEarningsResponse {
+            address: canon,
+            fee_bps: self.config.fee_bps,
+            blocks: earnings,
+            payouts: entries,
+        })
     }
 
     pub fn recent_blocks(&self, limit: usize) -> Vec<PoolBlockRecord> {

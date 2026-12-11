@@ -170,6 +170,121 @@ fn pplns_weights_from<T: ReadableTable<u64, &'static [u8]>>(
     Ok(weights)
 }
 
+pub fn pplns_split(distributable: u64, weights: &BTreeMap<String, u128>) -> BTreeMap<String, u64> {
+    let mut credits: BTreeMap<String, u64> = BTreeMap::new();
+    let total_weight: u128 = weights.values().copied().sum();
+    if total_weight == 0 || distributable == 0 {
+        return credits;
+    }
+    let mut sorted: Vec<(&String, &u128)> = weights.iter().collect();
+    sorted.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+    let mut distributed_sum: u64 = 0;
+    for (addr, weight) in &sorted {
+        let share_amt = ((u128::from(distributable) * **weight) / total_weight) as u64;
+        if share_amt > 0 {
+            *credits.entry((*addr).clone()).or_insert(0) += share_amt;
+            distributed_sum = distributed_sum.saturating_add(share_amt);
+        }
+    }
+    let rem = distributable.saturating_sub(distributed_sum);
+    if rem > 0 {
+        if let Some((top_addr, _)) = sorted.first() {
+            *credits.entry((*top_addr).clone()).or_insert(0) += rem;
+        }
+    }
+    credits
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MinerBlockEarning {
+    pub height: u64,
+    pub hash_hex: String,
+    pub timestamp: u64,
+    pub status: BlockStatus,
+    pub settled: bool,
+    pub reward_grains: u64,
+    pub fee_grains: u64,
+    pub distributable_grains: u64,
+    pub miner_weight: u64,
+    pub total_weight: u64,
+    pub share_pct: f64,
+    pub credit_grains: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MinerPayoutEntry {
+    pub id: u64,
+    pub txid_hex: String,
+    pub timestamp: u64,
+    pub amount_grains: u64,
+}
+
+pub fn block_fee_grains(blk: &PoolBlockRecord, fallback_fee_bps: u16, has_fee_address: bool) -> u64 {
+    if blk.settled {
+        return blk.fee_grains;
+    }
+    let bps = u64::from(blk.fee_bps.unwrap_or(fallback_fee_bps).min(5_000));
+    if has_fee_address && bps > 0 {
+        blk.reward_grains.saturating_mul(bps) / 10_000
+    } else {
+        0
+    }
+}
+
+pub fn miner_block_earnings(
+    blocks: &[PoolBlockRecord],
+    address: &str,
+    fallback_fee_bps: u16,
+    has_fee_address: bool,
+) -> Vec<MinerBlockEarning> {
+    let mut out = Vec::new();
+    for blk in blocks {
+        if blk.status == BlockStatus::Orphaned {
+            continue;
+        }
+        let Some(&weight) = blk.pplns_weights.get(address) else {
+            continue;
+        };
+        let total: u128 = blk.pplns_weights.values().copied().sum();
+        let fee = block_fee_grains(blk, fallback_fee_bps, has_fee_address);
+        let distributable = blk.reward_grains.saturating_sub(fee);
+        let credit = pplns_split(distributable, &blk.pplns_weights)
+            .get(address)
+            .copied()
+            .unwrap_or(0);
+        out.push(MinerBlockEarning {
+            height: blk.height,
+            hash_hex: blk.hash_hex.clone(),
+            timestamp: blk.timestamp,
+            status: blk.status,
+            settled: blk.settled,
+            reward_grains: blk.reward_grains,
+            fee_grains: fee,
+            distributable_grains: distributable,
+            miner_weight: weight as u64,
+            total_weight: total as u64,
+            share_pct: if total > 0 { weight as f64 * 100.0 / total as f64 } else { 0.0 },
+            credit_grains: credit,
+        });
+    }
+    out
+}
+
+pub fn miner_payout_entries(payouts: &[PayoutRecord], address: &str) -> Vec<MinerPayoutEntry> {
+    payouts
+        .iter()
+        .filter_map(|p| {
+            let amount: u64 = p.recipients.iter().filter(|r| r.0 == address).map(|r| r.1).sum();
+            (amount > 0).then(|| MinerPayoutEntry {
+                id: p.id,
+                txid_hex: p.txid_hex.clone(),
+                timestamp: p.timestamp,
+                amount_grains: amount,
+            })
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkerStats {
     pub accepted_shares: u64,
@@ -825,27 +940,7 @@ impl PoolLedger {
                 0
             };
             let distributable = blk.reward_grains.saturating_sub(fee_grains);
-            let total_weight: u128 = blk.pplns_weights.values().copied().sum();
-
-            let mut credits: BTreeMap<String, u64> = BTreeMap::new();
-            let mut distributed_sum: u64 = 0;
-            if total_weight > 0 && distributable > 0 {
-                let mut sorted_weights: Vec<(&String, &u128)> = blk.pplns_weights.iter().collect();
-                sorted_weights.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
-                for (addr, weight) in &sorted_weights {
-                    let share_amt = ((u128::from(distributable) * **weight) / total_weight) as u64;
-                    if share_amt > 0 {
-                        *credits.entry((*addr).clone()).or_insert(0) += share_amt;
-                        distributed_sum = distributed_sum.saturating_add(share_amt);
-                    }
-                }
-                let rem = distributable.saturating_sub(distributed_sum);
-                if rem > 0 {
-                    if let Some((top_addr, _)) = sorted_weights.first() {
-                        *credits.entry((*top_addr).clone()).or_insert(0) += rem;
-                    }
-                }
-            }
+            let mut credits = pplns_split(distributable, &blk.pplns_weights);
 
             if let Some(faddr) = fee_address {
                 if fee_grains > 0 {
@@ -1373,6 +1468,54 @@ mod tests {
         assert!(small.iter().all(|p| p.pool_hps == 200));
         assert_eq!(small[4].workers, 9);
         assert!(small.windows(2).all(|w| w[0].timestamp < w[1].timestamp));
+    }
+
+    #[test]
+    fn miner_earnings_match_what_settlement_credits() {
+        let (l, dir) = open_ledger("earn");
+        share(&l, "a", 100);
+        share(&l, "b", 200);
+        share(&l, "c", 300);
+        found(&l, 5, "h5", 1_000_000_007, 100, 0);
+        found(&l, 6, "h6", 500, 100, 0);
+        l.settle_confirmed_block(5, "h5", 100, Some("fee")).unwrap();
+        let blocks = l.list_blocks().unwrap();
+        for addr in ["a", "b", "c"] {
+            let rows = miner_block_earnings(&blocks, addr, 100, true);
+            let settled = rows.iter().find(|r| r.height == 5).unwrap();
+            assert!(settled.settled);
+            assert_eq!(settled.credit_grains, pending(&l, addr));
+            assert_eq!(settled.fee_grains, 10_000_000);
+            assert_eq!(settled.distributable_grains, 990_000_007);
+            assert_eq!(settled.total_weight, 600);
+        }
+        let rows = miner_block_earnings(&blocks, "b", 100, true);
+        let open = rows.iter().find(|r| r.height == 6).unwrap();
+        assert!(!open.settled);
+        assert_eq!(open.fee_grains, 5);
+        assert_eq!(open.credit_grains, 165);
+        assert!(miner_block_earnings(&blocks, "nobody", 100, true).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn miner_payout_entries_pick_only_that_miners_amounts() {
+        let p = |id, recipients: Vec<(&str, u64)>| PayoutRecord {
+            id,
+            txid_hex: format!("tx{id}"),
+            total_grains: recipients.iter().map(|r| r.1).sum(),
+            fee_paid_grains: 0,
+            fee_charged_grains: 0,
+            recipient_count: recipients.len(),
+            recipients: recipients.into_iter().map(|(a, n)| (a.to_owned(), n)).collect(),
+            timestamp: id * 10,
+        };
+        let payouts = vec![p(2, vec![("a", 5), ("b", 7)]), p(1, vec![("b", 9)])];
+        let a = miner_payout_entries(&payouts, "a");
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].amount_grains, 5);
+        assert_eq!(a[0].txid_hex, "tx2");
+        assert_eq!(miner_payout_entries(&payouts, "b").len(), 2);
     }
 
     #[test]
