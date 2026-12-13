@@ -147,7 +147,7 @@ cd web && bun test && bun run check
 
 The Rust tests include a payout settlement suite and a site test that serves the dashboard through the real router. The end to end test `end_to_end_pool_mining_maturity_and_fee_batch_payout` in `tests/pool_roundtrip.rs` currently fails on a share count check and stops the rest of that file, so run `cargo test --release --lib --test payout_settlement --test site` for a clean result.
 
-More in `docs/`: architecture, protocol, deployment and development.
+The wire protocol is in `docs/protocol.md`.
 
 ## Licence
 
