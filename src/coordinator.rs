@@ -19,7 +19,7 @@ use scruple::rpc::{call_rpc, read_rpc_cookie, ChainInfo, MAX_ADDR_HASH_FILTER};
 use scruple::types::{Block, OutPoint};
 use scruple::wallet::Wallet;
 use serde::{Deserialize, Serialize};
-use tokio::sync::broadcast;
+use tokio::sync::watch;
 
 use crate::verify::{mem_available_bytes, verifier_count, VerifierPool};
 use crate::config::PoolConfig;
@@ -53,9 +53,10 @@ pub struct BlockTemplateJob {
     pub superseded_at: Option<Instant>,
 }
 
-#[derive(Debug, Clone)]
-pub struct BroadcastWork {
-    pub clean_jobs: bool,
+#[derive(Debug, Clone, Default)]
+pub struct PublishedJob {
+    pub job: Option<Arc<BlockTemplateJob>>,
+    pub clean_epoch: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -256,7 +257,7 @@ pub struct PoolCoordinator {
     pub ledger: PoolLedger,
     pub pool_wallet: Arc<Mutex<PoolWalletState>>,
     pub in_flight_outpoints: Arc<Mutex<HashSet<OutPoint>>>,
-    pub job_tx: broadcast::Sender<BroadcastWork>,
+    pub job_feed: watch::Sender<PublishedJob>,
     pub started_at_unix: u64,
     rpc_cookie_cache: Mutex<Option<String>>,
     sparkline_cache: Mutex<Option<(u64, HashMap<String, MinerSeries>)>>,
@@ -652,7 +653,7 @@ impl PoolCoordinator {
         let (pool_round_shares, pool_round_work) =
             ledger.work_since_timestamp(last_block_ts).unwrap_or((0, 0));
 
-        let (job_tx, _) = broadcast::channel(64);
+        let job_feed = watch::Sender::new(PublishedJob::default());
         let verifier_capacity = verifier_count(
             config.verify_threads,
             std::thread::available_parallelism().map_or(1, |n| n.get()),
@@ -665,7 +666,7 @@ impl PoolCoordinator {
             ledger,
             pool_wallet: Arc::new(Mutex::new(wallet_state)),
             in_flight_outpoints: Arc::new(Mutex::new(HashSet::new())),
-            job_tx,
+            job_feed,
             started_at_unix: now_unix_secs(),
             rpc_cookie_cache: Mutex::new(None),
             sparkline_cache: Mutex::new(None),
@@ -865,6 +866,10 @@ impl PoolCoordinator {
 
     pub fn worker_state(&self, worker_id: &str) -> Option<ConnectedWorker> {
         self.inner.lock().unwrap().workers.get(worker_id).cloned()
+    }
+
+    pub fn verifiers(&self) -> &VerifierPool {
+        &self.verifiers
     }
 
     pub async fn run_template_poller(self: Arc<Self>) {
@@ -1080,14 +1085,20 @@ impl PoolCoordinator {
             });
             guard.chain_height = height.saturating_sub(1);
             guard.chain_target_bits = target_bits;
+            let published = Arc::new(new_job.clone());
             guard.current_job = Some(new_job.clone());
             guard.recent_jobs.push_back(new_job);
             while guard.recent_jobs.len() > 16 {
                 guard.recent_jobs.pop_front();
             }
+            self.job_feed.send_modify(|feed| {
+                feed.job = Some(published);
+                if clean_jobs {
+                    feed.clean_epoch += 1;
+                }
+            });
         }
 
-        let _ = self.job_tx.send(BroadcastWork { clean_jobs });
         Ok(())
     }
 

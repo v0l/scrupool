@@ -50,6 +50,7 @@ pub struct VerifierPool {
     permits: Semaphore,
     idle: Mutex<Vec<RandomXEngine>>,
     capacity: usize,
+    waiting: std::sync::atomic::AtomicUsize,
 }
 
 impl VerifierPool {
@@ -59,7 +60,12 @@ impl VerifierPool {
             permits: Semaphore::new(capacity),
             idle: Mutex::new(Vec::with_capacity(capacity)),
             capacity,
+            waiting: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    pub fn waiting(&self) -> usize {
+        self.waiting.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub fn capacity(&self) -> usize {
@@ -71,7 +77,10 @@ impl VerifierPool {
     }
 
     pub async fn checkout(&self) -> VerifierLease<'_> {
-        let permit = self.permits.acquire().await.expect("verifier pool closed");
+        self.waiting.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let permit = self.permits.acquire().await;
+        self.waiting.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        let permit = permit.expect("verifier pool closed");
         let engine = self.idle.lock().unwrap().pop().unwrap_or_default();
         VerifierLease {
             pool: self,

@@ -302,15 +302,16 @@ async fn handle_worker_socket(mut ws: WebSocket, coord: Arc<PoolCoordinator>, ip
         return;
     }
 
-    if let Some(job) = coord.current_job() {
+    let mut job_rx = coord.job_feed.subscribe();
+    let first = job_rx.borrow_and_update().clone();
+    let mut sent_clean_epoch = first.clean_epoch;
+    if let Some(job) = first.job {
         let (ns, ne) = worker_state.nonce_range();
         let jmsg = job_to_server_msg(&job, worker_state.share_difficulty, ns, ne, true);
         if !send_json(&mut ws, &jmsg).await {
             return;
         }
     }
-
-    let mut job_rx = coord.job_tx.subscribe();
     let mut keepalive = tokio::time::interval(coord.config.keepalive_interval());
     let idle_limit = coord.config.worker_idle_timeout();
     let mut last_rx = tokio::time::Instant::now();
@@ -325,21 +326,19 @@ async fn handle_worker_socket(mut ws: WebSocket, coord: Arc<PoolCoordinator>, ip
                     break;
                 }
             }
-            ev = job_rx.recv() => {
-                match ev {
-                    Ok(bw) => {
-                        if let Some(job) = coord.current_job() {
-                            if let Some(cur_w) = coord.worker_state(&worker_id) {
-                                let (ns, ne) = cur_w.nonce_range();
-                                let msg = job_to_server_msg(&job, cur_w.share_difficulty, ns, ne, bw.clean_jobs);
-                                if !send_json(&mut ws, &msg).await {
-                                    break;
-                                }
-                            }
-                        }
+            changed = job_rx.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                let feed = job_rx.borrow_and_update().clone();
+                let clean = feed.clean_epoch != sent_clean_epoch;
+                sent_clean_epoch = feed.clean_epoch;
+                if let (Some(job), Some(cur_w)) = (feed.job, coord.worker_state(&worker_id)) {
+                    let (ns, ne) = cur_w.nonce_range();
+                    let msg = job_to_server_msg(&job, cur_w.share_difficulty, ns, ne, clean);
+                    if !send_json(&mut ws, &msg).await {
+                        break;
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(_) => break,
                 }
             }
             incoming = ws.recv() => {
