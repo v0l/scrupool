@@ -91,6 +91,7 @@ impl Harness {
             rpc_cookie: Some(node_dir.join(".cookie")),
             pool_name: "settlement".into(),
             pool_tag: None,
+            site_url: None,
             fee_bps,
             fee_address,
             fee_address_file: None,

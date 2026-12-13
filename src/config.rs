@@ -35,6 +35,10 @@ pub struct PoolConfig {
     #[arg(long, env = "SCRUPLE_POOL_NAME", default_value = "Scruple Pool")]
     pub pool_name: String,
 
+    /// Public site URL used for canonical links, Open Graph tags and the sitemap (for example `https://scruple.eu`)
+    #[arg(long, env = "SCRUPLE_POOL_SITE_URL")]
+    pub site_url: Option<String>,
+
     /// Pool tag written into each block's coinbase as a 1 grain output (ASCII, up to 32 bytes)
     #[arg(long, env = "SCRUPLE_POOL_TAG")]
     pub pool_tag: Option<String>,

@@ -1,0 +1,23 @@
+{
+  "name": "scruple-pool-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build && bun scripts/prerender.ts",
+    "og": "bun scripts/make-og.ts",
+    "check": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@fontsource-variable/fraunces": "^5.3.1",
+    "@fontsource-variable/hanken-grotesk": "^5.3.1",
+    "preact": "^10.29.8"
+  },
+  "devDependencies": {
+    "@preact/preset-vite": "^2.10.6",
+    "@types/bun": "^1.4.2",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.6"
+  }
+}

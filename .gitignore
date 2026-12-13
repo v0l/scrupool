@@ -2,8 +2,11 @@ target/
 *data*/
 *.json
 !**/fixtures/*.json
+!web/package.json
+!web/tsconfig.json
 *.mnemonic
 *.redb
-*.lock
 *.cookie
 .env
+node_modules/
+web/dist/

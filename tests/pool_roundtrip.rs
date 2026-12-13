@@ -76,6 +76,7 @@ async fn end_to_end_pool_mining_maturity_and_fee_batch_payout() {
         rpc_cookie: Some(cookie_path),
         pool_name: "Test Devnet Pool".into(),
         pool_tag: Some("/test-pool/".into()),
+        site_url: None,
         fee_bps: 100, // 1% -> faucet_addr
         fee_address: Some(faucet_addr.clone()),
         fee_address_file: None,

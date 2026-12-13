@@ -14,14 +14,35 @@ Any Scruple operator can run this standalone service alongside a local `scruple 
   - `GET /api/v1/stats` — pool + network telemetry, a `leaderboard` (every active miner as a stable 8 character hash of its payout address, with blocks, live hashrate and best share), and 24h `hashrate_history` (miner addresses, worker names, and pending balances are omitted unless opted in with `--expose-public-miners`)
   - `GET /api/v1/blocks`, `/api/v1/payouts` — block maturity/effort and payout batch summaries (`finder_address` and `recipients` redacted by default)
   - `GET /api/v1/miner/<address>` — full-address capability lookup returning that miner's own active workers, share stats, pending/paid balance, and estimated next-block PPLNS share
+  - `GET /api/v1/miner/<address>/history`, `/earnings` — that miner's hashrate series, payouts and the per block split behind each credit
   - `GET /healthz`
+- **Built in dashboard:** the Preact site in `web/` is embedded in the binary and served on the same port (`/`, `/connect`, `/miner/<address>`), with `robots.txt` and `sitemap.xml`. Canonical and Open Graph URLs come from `--site-url` (or the request host).
+- **Pool tag:** `--pool-tag` adds a 1 grain output carrying the tag text to each block's coinbase.
+
+This is a standalone project with no upstream.
 
 ## Building
 
 ```bash
-git clone https://github.com/TekkadanPlays/scruple-pool
-cd scruple-pool
+cd web && bun install --frozen-lockfile && bun run build && cd ..
 cargo build --release
+```
+
+`cargo build` embeds `web/dist`. Without a built dashboard it embeds a placeholder page, so `cargo test` works on a fresh clone.
+
+## Docker
+
+```bash
+docker build -t scruple-pool .
+docker compose up -d
+```
+
+The image holds one binary with the dashboard inside. State lives in the `/data` volume. Edit `compose.yaml` for the node address, cookie path, pool name, site URL and tag.
+
+## Dashboard development
+
+```bash
+cd web && bun install && POOL_URL=https://scruple.eu bun run dev
 ```
 
 *(Depends on `scruple` implementing `scruple-pool-v1` and is compatible with `scruple mine --pool` and `scruple-gui`.)*

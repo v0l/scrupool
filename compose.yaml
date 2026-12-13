@@ -1,0 +1,21 @@
+services:
+  pool:
+    build: .
+    image: scruple-pool
+    restart: unless-stopped
+    environment:
+      SCRUPLE_POOL_NETWORK: mainnet
+      SCRUPLE_POOL_NODE_RPC: host.docker.internal:18332
+      SCRUPLE_POOL_RPC_COOKIE: /run/node/.cookie
+      SCRUPLE_POOL_NAME: scruple.eu
+      SCRUPLE_POOL_SITE_URL: https://scruple.eu
+      SCRUPLE_POOL_TAG: /scruple.eu/
+      SCRUPLE_POOL_FEE_BPS: "100"
+      SCRUPLE_POOL_MIN_PAYOUT_GRAINS: "1000000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "8334:8334"
+    volumes:
+      - ./pool-data:/data
+      - /var/lib/scruple/.cookie:/run/node/.cookie:ro
