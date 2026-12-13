@@ -28,7 +28,7 @@ impl SiteInfo {
         }
     }
 
-    fn resolve_url(&self, headers: &HeaderMap) -> String {
+    pub fn resolve_url(&self, headers: &HeaderMap) -> String {
         if let Some(url) = &self.url {
             return url.clone();
         }

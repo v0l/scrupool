@@ -18,6 +18,9 @@ const META_TABLE: TableDefinition<&str, u64> = TableDefinition::new("meta");
 
 const META_NEXT_SHARE_SEQ: &str = "next_share_seq";
 const META_NEXT_PAYOUT_SEQ: &str = "next_payout_seq";
+const AUDIT_TABLE: TableDefinition<u64, &[u8]> = TableDefinition::new("admin_audit");
+const META_NEXT_AUDIT_SEQ: &str = "next_audit_seq";
+const AUDIT_FIELD_MAX_CHARS: usize = 2048;
 const HISTORY_TABLE: TableDefinition<u64, &[u8]> = TableDefinition::new("hashrate_history");
 const WORKER_STATS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("worker_stats");
 const WORKER_WORK_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("worker_work");
@@ -133,6 +136,22 @@ pub struct PayoutRecord {
     #[serde(default)]
     pub recipient_count: usize,
     pub timestamp: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AuditRecord {
+    pub seq: u64,
+    pub at: u64,
+    pub pubkey: String,
+    pub event_id: String,
+    pub action: String,
+    pub target: String,
+    pub before: String,
+    pub after: String,
+}
+
+fn clip_audit_field(value: &str) -> String {
+    value.chars().take(AUDIT_FIELD_MAX_CHARS).collect()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -495,6 +514,7 @@ impl PoolLedger {
             let _ = tx.open_table(MINERS_TABLE)?;
             let _ = tx.open_table(PAYOUTS_TABLE)?;
             let _ = tx.open_table(META_TABLE)?;
+            let _ = tx.open_table(AUDIT_TABLE)?;
         }
         tx.commit()?;
         Ok(Self {
@@ -734,6 +754,59 @@ impl PoolLedger {
         let table = tx.open_table(MINERS_TABLE)?;
         let mut out = Vec::new();
         for item in table.iter()? {
+            let (_, val) = item?;
+            out.push(serde_json::from_slice(val.value())?);
+        }
+        Ok(out)
+    }
+
+    pub fn append_audit(
+        &self,
+        at: u64,
+        pubkey: &str,
+        event_id: &str,
+        action: &str,
+        target: &str,
+        before: &str,
+        after: &str,
+    ) -> Result<AuditRecord, LedgerError> {
+        let _guard = self.write_lock.lock().unwrap();
+        let tx = self.db.begin_write()?;
+        let record;
+        {
+            let mut meta = tx.open_table(META_TABLE)?;
+            let seq = meta
+                .get(META_NEXT_AUDIT_SEQ)?
+                .map(|v| v.value())
+                .unwrap_or(1);
+            meta.insert(META_NEXT_AUDIT_SEQ, seq + 1)?;
+            record = AuditRecord {
+                seq,
+                at,
+                pubkey: clip_audit_field(pubkey),
+                event_id: clip_audit_field(event_id),
+                action: clip_audit_field(action),
+                target: clip_audit_field(target),
+                before: clip_audit_field(before),
+                after: clip_audit_field(after),
+            };
+            let bytes = serde_json::to_vec(&record)?;
+            tx.open_table(AUDIT_TABLE)?.insert(seq, bytes.as_slice())?;
+        }
+        tx.commit()?;
+        Ok(record)
+    }
+
+    pub fn list_audit(
+        &self,
+        before_seq: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<AuditRecord>, LedgerError> {
+        let tx = self.db.begin_read()?;
+        let table = tx.open_table(AUDIT_TABLE)?;
+        let upper = before_seq.unwrap_or(u64::MAX);
+        let mut out = Vec::new();
+        for item in table.range(..upper)?.rev().take(limit) {
             let (_, val) = item?;
             out.push(serde_json::from_slice(val.value())?);
         }

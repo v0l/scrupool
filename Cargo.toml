@@ -9,6 +9,11 @@ description = "Headless pure-Rust PPLNS mining pool coordinator for Scruple (XSL
 
 [dependencies]
 axum = { version = "0.8", features = ["ws", "json"] }
+base64 = "0.22"
+bech32 = "0.11"
+secp256k1 = { version = "0.30", default-features = false, features = ["std"] }
+sha2 = "0.11"
+subtle = "2.6"
 blake3 = "1.5"
 clap = { version = "4.5", features = ["derive", "env"] }
 hex = "0.4"

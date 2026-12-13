@@ -268,6 +268,26 @@ pub struct PoolCoordinator {
     next_job_seq: AtomicU64,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct TemplatePulse {
+    pub height: u64,
+    pub tip_hash_hex: String,
+    pub age_secs: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NodeAndTemplatePulse {
+    pub chain_height: u64,
+    pub connected_peers: usize,
+    pub mempool_txs: usize,
+    pub mempool_bytes: usize,
+    pub last_poll_error: Option<String>,
+    pub last_poll_ok_unix: u64,
+    pub last_poll_millis: u64,
+    pub connected_workers: usize,
+    pub template: Option<TemplatePulse>,
+}
+
 pub struct PoolWalletState {
     pub path: PathBuf,
     pub wallet: Wallet,
@@ -286,6 +306,9 @@ struct NetworkPulseState {
     avg_block_time_secs: f64,
     network_hashrate_hps: u64,
     last_block_timestamp: u64,
+    last_poll_error: Option<String>,
+    last_poll_ok_unix: u64,
+    last_poll_millis: u64,
 }
 
 impl Default for NetworkPulseState {
@@ -301,6 +324,9 @@ impl Default for NetworkPulseState {
             avg_block_time_secs: 0.0,
             network_hashrate_hps: 0,
             last_block_timestamp: 0,
+            last_poll_error: None,
+            last_poll_ok_unix: 0,
+            last_poll_millis: 0,
         }
     }
 }
@@ -865,6 +891,38 @@ impl PoolCoordinator {
         self.inner.lock().unwrap().current_job.clone()
     }
 
+    fn record_poll_outcome(&self, polled: &Result<(), String>, took: Duration) {
+        let mut guard = self.inner.lock().unwrap();
+        guard.network.last_poll_millis = took.as_millis() as u64;
+        match polled {
+            Ok(()) => {
+                guard.network.last_poll_error = None;
+                guard.network.last_poll_ok_unix = now_unix_secs();
+            }
+            Err(e) => guard.network.last_poll_error = Some(e.chars().take(200).collect()),
+        }
+    }
+
+    pub fn node_and_template_pulse(&self) -> NodeAndTemplatePulse {
+        let guard = self.inner.lock().unwrap();
+        let template = guard.current_job.as_ref().map(|j| TemplatePulse {
+            height: j.height,
+            tip_hash_hex: hex::encode(j.prev_hash),
+            age_secs: j.created_at.elapsed().as_secs(),
+        });
+        NodeAndTemplatePulse {
+            chain_height: guard.chain_height,
+            connected_peers: guard.network.connected_peers,
+            mempool_txs: guard.network.mempool_txs,
+            mempool_bytes: guard.network.mempool_bytes,
+            last_poll_error: guard.network.last_poll_error.clone(),
+            last_poll_ok_unix: guard.network.last_poll_ok_unix,
+            last_poll_millis: guard.network.last_poll_millis,
+            connected_workers: guard.workers.len(),
+            template,
+        }
+    }
+
     pub fn worker_state(&self, worker_id: &str) -> Option<ConnectedWorker> {
         self.inner.lock().unwrap().workers.get(worker_id).cloned()
     }
@@ -880,6 +938,7 @@ impl PoolCoordinator {
             let started = Instant::now();
             let polled = self.refresh_template(false).await;
             failures_in_a_row = if polled.is_ok() { 0 } else { failures_in_a_row.saturating_add(1) };
+            self.record_poll_outcome(&polled, started.elapsed());
             let wait = template_poll_wait(configured, started.elapsed(), failures_in_a_row);
             if let Err(e) = polled {
                 if e.contains("unauthorized") || e.contains("missing --rpc-cookie") {

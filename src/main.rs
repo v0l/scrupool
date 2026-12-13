@@ -9,12 +9,31 @@ use scrupool::payouts::run_settlement_cycle;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let argv: Vec<String> = std::env::args().collect();
+    if argv.get(1).map(String::as_str) == Some("admin-token") {
+        println!("{}", scrupool::admin::token::run(&argv[2..])?);
+        return Ok(());
+    }
     let config = PoolConfig::parse();
     let listen_addr: SocketAddr = config.listen.parse()?;
     let poll_interval = config.template_poll_interval();
     let payout_interval = config.payout_interval();
 
     let coord = PoolCoordinator::open(config.clone())?;
+    let admin_auth = scrupool::admin::build_auth(&coord)?;
+    eprintln!(
+        "[scrupool] admin_pubkeys={:?} admin_listen={:?}",
+        admin_auth.allow_list_npubs(),
+        config.admin_listen
+    );
+    let admin_listener = match (&config.admin_listen, admin_auth.is_enabled()) {
+        (Some(addr), true) => Some(tokio::net::TcpListener::bind(addr.parse::<SocketAddr>()?).await?),
+        (Some(_), false) => {
+            eprintln!("[scrupool] admin listener not started: no --admin-pubkeys");
+            None
+        }
+        _ => None,
+    };
     eprintln!(
         "[scrupool] listening on {} network={:?} rpc={} wallet_addr={} fee_bps={} template_poll={:?}",
         listen_addr,
@@ -43,6 +62,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if let Err(e) = run_settlement_cycle(&c).await {
                     eprintln!("[scrupool] payout cycle: {e}");
                 }
+            }
+        });
+    }
+
+    if let Some(admin_listener) = admin_listener {
+        let c = Arc::clone(&coord);
+        tokio::spawn(async move {
+            if let Err(e) = scrupool::admin::serve_admin(admin_listener, c).await {
+                eprintln!("[scrupool] admin listener: {e}");
             }
         });
     }

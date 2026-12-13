@@ -107,6 +107,9 @@ impl Harness {
             worker_idle_secs: 90,
             wallet_passphrase: None,
             expose_public_miners: false,
+            admin_listen: None,
+            admin_pubkeys: Vec::new(),
+            admin_window_secs: 60,
         };
         let coord = PoolCoordinator::open(cfg).unwrap();
         let (_, pool_hash, _) =

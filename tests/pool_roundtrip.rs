@@ -92,6 +92,9 @@ async fn end_to_end_pool_mining_maturity_and_fee_batch_payout() {
         worker_idle_secs: 90,
         wallet_passphrase: None,
         expose_public_miners: false,
+        admin_listen: None,
+        admin_pubkeys: Vec::new(),
+        admin_window_secs: 60,
     };
 
     let coord = PoolCoordinator::open(cfg).unwrap();

@@ -109,6 +109,23 @@ pub struct PoolConfig {
         default_value_t = false
     )]
     pub expose_public_miners: bool,
+
+    /// Admin HTTP bind address, served only when `--admin-pubkeys` is set (for example `127.0.0.1:8335`)
+    #[arg(long, env = "SCRUPLE_POOL_ADMIN_LISTEN")]
+    pub admin_listen: Option<String>,
+
+    /// Comma separated hex or npub public keys allowed to sign admin requests (empty disables the admin routes)
+    #[arg(
+        long,
+        env = "SCRUPLE_POOL_ADMIN_PUBKEYS",
+        value_delimiter = ',',
+        default_value = ""
+    )]
+    pub admin_pubkeys: Vec<String>,
+
+    /// Seconds an admin request signature stays valid either side of now (at most 60, the NIP-98 suggestion)
+    #[arg(long, env = "SCRUPLE_POOL_ADMIN_WINDOW_SECS", default_value_t = 60)]
+    pub admin_window_secs: u64,
 }
 
 impl PoolConfig {

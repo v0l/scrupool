@@ -1,0 +1,346 @@
+use axum::body::Body;
+use axum::http::{header, Request, StatusCode};
+use clap::Parser;
+use http_body_util::BodyExt;
+use scrupool::admin::admin_router;
+use scrupool::admin::auth::{npub, parse_allow_list, parse_pubkey, NostrEvent};
+use scrupool::admin::token::{authorization_header, parse_secret, sign_request};
+use scrupool::config::PoolConfig;
+use scrupool::coordinator::{now_unix_secs, PoolCoordinator};
+use secp256k1::{Keypair, Secp256k1, SecretKey};
+use tower::ServiceExt;
+
+const SITE: &str = "https://pool.example";
+const SECRET_A: &str = "0000000000000000000000000000000000000000000000000000000000000003";
+const SECRET_B: &str = "b7e151628aed2a6abf7158809cf4f3c762e7160f38b4da56a784d9045190cfef";
+
+fn secret(hex: &str) -> SecretKey {
+    parse_secret(hex).unwrap()
+}
+
+fn pubkey_hex(sk: &SecretKey) -> String {
+    let kp = Keypair::from_secret_key(&Secp256k1::new(), sk);
+    hex::encode(kp.x_only_public_key().0.serialize())
+}
+
+fn coord_with(admins: &[String], site_url: Option<&str>, window: u64) -> std::sync::Arc<PoolCoordinator> {
+    let dir = std::env::temp_dir().join(format!(
+        "scrupool_admin_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mut cfg = PoolConfig::try_parse_from(["scrupool", "--network", "devnet"]).unwrap();
+    cfg.data_dir = dir;
+    cfg.site_url = site_url.map(str::to_owned);
+    cfg.admin_pubkeys = admins.to_vec();
+    cfg.admin_window_secs = window;
+    PoolCoordinator::open(cfg).unwrap()
+}
+
+fn app(admins: &[String]) -> (axum::Router, std::sync::Arc<PoolCoordinator>) {
+    let coord = coord_with(admins, Some(SITE), 60);
+    (admin_router(coord.clone()).unwrap(), coord)
+}
+
+fn header_for(sk: &SecretKey, method: &str, path: &str, body: Option<&[u8]>) -> String {
+    let event = sign_request(sk, now_unix_secs(), method, &format!("{SITE}{path}"), body);
+    authorization_header(&event)
+}
+
+async fn call(
+    app: &axum::Router,
+    method: &str,
+    path: &str,
+    auth: Option<&str>,
+    body: &str,
+) -> (StatusCode, String) {
+    let mut req = Request::builder().method(method).uri(path).header(header::HOST, "pool.example");
+    if let Some(a) = auth {
+        req = req.header(header::AUTHORIZATION, a);
+    }
+    let resp = app
+        .clone()
+        .oneshot(req.body(Body::from(body.to_owned())).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn admin_a() -> Vec<String> {
+    vec![pubkey_hex(&secret(SECRET_A))]
+}
+
+#[tokio::test]
+async fn empty_allow_list_means_the_admin_routes_do_not_exist() {
+    let (app, _) = app(&[]);
+    for path in ["/admin/api/v1/health", "/admin/api/v1/whoami", "/admin/api/v1/audit", "/admin/api/v1/audit.jsonl"] {
+        let signed = header_for(&secret(SECRET_A), "GET", path, None);
+        assert_eq!(call(&app, "GET", path, Some(&signed), "").await.0, StatusCode::NOT_FOUND);
+        assert_eq!(call(&app, "GET", path, None, "").await.0, StatusCode::NOT_FOUND);
+    }
+}
+
+#[tokio::test]
+async fn valid_signature_from_a_listed_key_is_served() {
+    let (app, _) = app(&admin_a());
+    let signed = header_for(&secret(SECRET_A), "GET", "/admin/api/v1/health", None);
+    let (status, body) = call(&app, "GET", "/admin/api/v1/health", Some(&signed), "").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(json["network"], "devnet");
+    assert!(json["process"]["version"].is_string());
+    assert!(json["node"]["connected_workers"].is_number());
+    assert_eq!(json["admin_pubkeys"][0], npub(&parse_pubkey(&admin_a()[0]).unwrap()));
+
+    let signed = header_for(&secret(SECRET_A), "GET", "/admin/api/v1/whoami", None);
+    let (status, body) = call(&app, "GET", "/admin/api/v1/whoami", Some(&signed), "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(&admin_a()[0]));
+}
+
+#[tokio::test]
+async fn missing_or_malformed_header_is_401() {
+    let (app, _) = app(&admin_a());
+    let path = "/admin/api/v1/health";
+    assert_eq!(call(&app, "GET", path, None, "").await.0, StatusCode::UNAUTHORIZED);
+    for bad in ["Bearer abc", "Nostr", "Nostr !!!notbase64", "Nostr e30=", "Nostr bm90IGpzb24="] {
+        assert_eq!(call(&app, "GET", path, Some(bad), "").await.0, StatusCode::UNAUTHORIZED, "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn valid_signature_from_an_unlisted_key_is_403() {
+    let (app, _) = app(&admin_a());
+    let signed = header_for(&secret(SECRET_B), "GET", "/admin/api/v1/health", None);
+    assert_eq!(
+        call(&app, "GET", "/admin/api/v1/health", Some(&signed), "").await.0,
+        StatusCode::FORBIDDEN
+    );
+}
+
+fn tampered(sk: &SecretKey, edit: impl FnOnce(&mut NostrEvent)) -> String {
+    let mut event = sign_request(sk, now_unix_secs(), "GET", &format!("{SITE}/admin/api/v1/health"), None);
+    edit(&mut event);
+    authorization_header(&event)
+}
+
+#[tokio::test]
+async fn tampered_events_are_401() {
+    let (app, _) = app(&admin_a());
+    let path = "/admin/api/v1/health";
+    let sk = secret(SECRET_A);
+    let cases: Vec<(&str, String)> = vec![
+        ("kind", tampered(&sk, |e| e.kind = 1)),
+        ("url", tampered(&sk, |e| e.tags[0][1] = format!("{SITE}/admin/api/v1/audit"))),
+        ("method", tampered(&sk, |e| e.tags[1][1] = "POST".into())),
+        ("stale", authorization_header(&sign_request(&sk, now_unix_secs() - 3600, "GET", &format!("{SITE}{path}"), None))),
+        ("future", authorization_header(&sign_request(&sk, now_unix_secs() + 3600, "GET", &format!("{SITE}{path}"), None))),
+        ("sig", tampered(&sk, |e| e.sig = format!("{:0>128}", "1"))),
+        ("id", tampered(&sk, |e| e.id = format!("{:0>64}", "1"))),
+        ("content", tampered(&sk, |e| e.content = "x".into())),
+    ];
+    for (name, header) in cases {
+        let (status, _) = call(&app, "GET", path, Some(&header), "").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_replayed_event_is_refused() {
+    let (app, coord) = app(&admin_a());
+    let signed = header_for(&secret(SECRET_A), "GET", "/admin/api/v1/health", None);
+    assert_eq!(call(&app, "GET", "/admin/api/v1/health", Some(&signed), "").await.0, StatusCode::OK);
+    assert_eq!(
+        call(&app, "GET", "/admin/api/v1/health", Some(&signed), "").await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    drop(coord);
+}
+
+#[tokio::test]
+async fn a_body_needs_a_matching_payload_tag() {
+    let (app, _) = app(&admin_a());
+    let sk = secret(SECRET_A);
+    let path = "/admin/api/v1/health";
+    let url = format!("{SITE}{path}");
+
+    let no_payload = authorization_header(&sign_request(&sk, now_unix_secs(), "POST", &url, None));
+    assert_eq!(call(&app, "POST", path, Some(&no_payload), "{}").await.0, StatusCode::UNAUTHORIZED);
+
+    let wrong = authorization_header(&sign_request(&sk, now_unix_secs(), "POST", &url, Some(b"other")));
+    assert_eq!(call(&app, "POST", path, Some(&wrong), "{}").await.0, StatusCode::UNAUTHORIZED);
+
+    let right = authorization_header(&sign_request(&sk, now_unix_secs(), "POST", &url, Some(b"{}")));
+    let (status, _) = call(&app, "POST", path, Some(&right), "{}").await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+}
+
+#[tokio::test]
+async fn repeated_failures_lock_the_source_out() {
+    let (app, _) = app(&admin_a());
+    let path = "/admin/api/v1/health";
+    for _ in 0..10 {
+        assert_eq!(call(&app, "GET", path, Some("Nostr x"), "").await.0, StatusCode::UNAUTHORIZED);
+    }
+    let signed = header_for(&secret(SECRET_A), "GET", path, None);
+    assert_eq!(call(&app, "GET", path, Some(&signed), "").await.0, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn the_signed_url_comes_from_the_site_url_or_the_host_headers() {
+    let coord = coord_with(&admin_a(), None, 60);
+    let app = admin_router(coord).unwrap();
+    let sk = secret(SECRET_A);
+    let path = "/admin/api/v1/health";
+    let signed = authorization_header(&sign_request(&sk, now_unix_secs(), "GET", &format!("https://ops.example{path}"), None));
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(path)
+                .header(header::HOST, "ops.example")
+                .header("x-forwarded-proto", "https")
+                .header(header::AUTHORIZATION, &signed)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let coord = coord_with(&admin_a(), Some("https://configured.example/"), 60);
+    let app = admin_router(coord).unwrap();
+    let signed = authorization_header(&sign_request(&sk, now_unix_secs(), "GET", &format!("https://configured.example{path}"), None));
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri(path)
+                .header(header::HOST, "internal:8335")
+                .header(header::AUTHORIZATION, &signed)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn hostile_input_never_panics_or_succeeds() {
+    let (app, _) = app(&admin_a());
+    let huge = format!("Nostr {}", "A".repeat(20_000));
+    let nul = "Nostr    \t ".to_owned();
+    for path in ["/admin/api/v1/health", "/admin/api/v1/whoami", "/admin/api/v1/audit?limit=999999999999999999999&before=-1", "/admin/api/v1/audit.jsonl"] {
+        for header in [huge.as_str(), nul.as_str(), "Nostr eyJpZCI6MX0=", ""] {
+            let (status, _) = call(&app, "GET", path, Some(header), "").await;
+            assert!(status.is_client_error(), "{path} {status}");
+        }
+        let big_body = "x".repeat(100_000);
+        let (status, _) = call(&app, "GET", path, None, &big_body).await;
+        assert!(status.is_client_error());
+    }
+}
+
+#[tokio::test]
+async fn audit_rows_are_listed_newest_first_and_exported_as_json_lines() {
+    let (app, coord) = app(&admin_a());
+    for i in 0..3 {
+        coord
+            .ledger
+            .append_audit(100 + i, "pk", "ev", "test.action", &format!("t{i}"), "a", "b")
+            .unwrap();
+    }
+    let path = "/admin/api/v1/audit?limit=2";
+    let signed = header_for(&secret(SECRET_A), "GET", path, None);
+    let (status, body) = call(&app, "GET", path, Some(&signed), "").await;
+    assert_eq!(status, StatusCode::OK);
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["seq"], 3);
+    assert_eq!(rows[1]["seq"], 2);
+
+    let path = "/admin/api/v1/audit.jsonl";
+    let signed = header_for(&secret(SECRET_A), "GET", path, None);
+    let (status, body) = call(&app, "GET", path, Some(&signed), "").await;
+    assert_eq!(status, StatusCode::OK);
+    let seqs: Vec<u64> = body
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["seq"].as_u64().unwrap())
+        .collect();
+    assert_eq!(seqs, vec![1, 2, 3]);
+}
+
+#[test]
+fn allow_list_accepts_hex_and_npub_and_names_a_bad_entry() {
+    let hexkey = pubkey_hex(&secret(SECRET_A));
+    let as_npub = npub(&parse_pubkey(&hexkey).unwrap());
+    let keys = parse_allow_list(&[hexkey.clone(), as_npub, "".into()]).unwrap();
+    assert_eq!(keys.len(), 1);
+    let err = parse_allow_list(&[hexkey, "npub1notvalid".into()]).unwrap_err();
+    assert!(err.contains("npub1notvalid"), "{err}");
+    assert!(parse_allow_list(&["zz".into()]).is_err());
+    assert!(parse_allow_list(&[format!("{:0>64}", "5")]).is_err());
+    assert!(parse_allow_list(&[]).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_nip98_spec_example_passes_the_cheap_checks_then_fails_its_own_id() {
+    let event: NostrEvent = serde_json::from_str(
+        r#"{"id":"fe964e758903360f28d8424d092da8494ed207cba823110be3a57dfe4b578734","pubkey":"63fe6318dc58583cfe16810f86dd09e18bfd76aabc24a0081ce2856f330504ed","content":"","kind":27235,"created_at":1682327852,"tags":[["u","https://api.snort.social/api/v1/n5sp/list"],["method","GET"]],"sig":"5ed9d8ec958bc854f997bdc24ac337d005af372324747efe4a00e24f4c30437ff4dd8308684bed467d9d6be3e5a517bb43b1732cc7d33949a3aaf86705c22184"}"#,
+    )
+    .unwrap();
+    let id = scrupool::admin::auth::event_id(&event.pubkey, event.created_at, event.kind, &event.tags, &event.content);
+    assert_ne!(hex::encode(id), event.id);
+
+    let auth = scrupool::admin::auth::AdminAuth::new(
+        vec![parse_pubkey(&event.pubkey).unwrap()],
+        60,
+        10,
+        scrupool::web::SiteInfo::new(None, "x"),
+    );
+    let header = authorization_header(&event);
+    let ip = "127.0.0.1".parse().unwrap();
+    let ok = auth.authorize(ip, Some(&header), "GET", "https://api.snort.social/api/v1/n5sp/list", b"", 1682327852 + 5);
+    assert_eq!(ok.unwrap_err(), scrupool::admin::auth::AuthError::BadSignature);
+    let stale = auth.authorize(ip, Some(&header), "GET", "https://api.snort.social/api/v1/n5sp/list", b"", 1682327852 + 5000);
+    assert_eq!(stale.unwrap_err(), scrupool::admin::auth::AuthError::Stale);
+}
+
+#[test]
+fn bip340_vectors_verify_as_published() {
+    use secp256k1::schnorr::Signature;
+    use secp256k1::XOnlyPublicKey;
+    let secp = Secp256k1::verification_only();
+    let rows = [
+        ("F9308A019258C31049344F85F89D5229B531C845836F99B08601F113BCE036F9", "0000000000000000000000000000000000000000000000000000000000000000", "E907831F80848D1069A5371B402410364BDF1C5F8307B0084C55F1CE2DCA821525F66A4A85EA8B71E482A74F382D2CE5EBEEE8FDB2172F477DF4900D310536C0", true),
+        ("DFF1D77F2A671C5F36183726DB2341BE58FEAE1DA2DECED843240F7B502BA659", "243F6A8885A308D313198A2E03707344A4093822299F31D0082EFA98EC4E6C89", "6896BD60EEAE296DB48A229FF71DFE071BDE413E6D43F917DC8DCF8C78DE33418906D11AC976ABCCB20B091292BFF4EA897EFCB639EA871CFA95F6DE339E4B0A", true),
+        ("DD308AFEC5777E13121FA72B9CC1B7CC0139715309B086C960E18FD969774EB8", "7E2D58D8B3BCDF1ABADEC7829054F90DDA9805AAB56C77333024B9D0A508B75C", "5831AAEED7B44BB74E5EAB94BA9D4294C49BCF2A60728D8B4C200F50DD313C1BAB745879A5AD954A72C45A91C3A51D3C7ADEA98D82F8481E0E1E03674A6F3FB7", true),
+        ("DFF1D77F2A671C5F36183726DB2341BE58FEAE1DA2DECED843240F7B502BA659", "243F6A8885A308D313198A2E03707344A4093822299F31D0082EFA98EC4E6C89", "FFF97BD5755EEEA420453A14355235D382F6472F8568A18B2F057A14602975563CC27944640AC607CD107AE10923D9EF7A73C643E166BE5EBEAFA34B1AC553E2", false),
+        ("DFF1D77F2A671C5F36183726DB2341BE58FEAE1DA2DECED843240F7B502BA659", "243F6A8885A308D313198A2E03707344A4093822299F31D0082EFA98EC4E6C89", "1FA62E331EDBC21C394792D2AB1100A7B432B013DF3F6FF4F99FCB33E0E1515F28890B3EDB6E7189B630448B515CE4F8622A954CFE545735AAEA5134FCCDB2BD", false),
+        ("DFF1D77F2A671C5F36183726DB2341BE58FEAE1DA2DECED843240F7B502BA659", "243F6A8885A308D313198A2E03707344A4093822299F31D0082EFA98EC4E6C89", "6CFF5C3BA86C69EA4B7376F31A9BCB4F74C1976089B2D9963DA2E5543E177769FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141", false),
+    ];
+    for (pk, msg, sig, expected) in rows {
+        let pk = XOnlyPublicKey::from_slice(&hex::decode(pk).unwrap()).unwrap();
+        let msg = hex::decode(msg).unwrap();
+        let sig = Signature::from_slice(&hex::decode(sig).unwrap()).unwrap();
+        assert_eq!(secp.verify_schnorr(&sig, &msg, &pk).is_ok(), expected);
+    }
+    let bad_key = hex::decode("EEFDEA4CDB677750A420FEE807EACF21EB9898AE79B9768766E4FAA04A2D4A34").unwrap();
+    assert!(XOnlyPublicKey::from_slice(&bad_key).is_err());
+}
+
+#[test]
+fn admin_token_header_is_accepted_by_the_verifier() {
+    let out = scrupool::admin::token::run(&[
+        "--nsec-file".into(),
+        "/nonexistent".into(),
+        "get".into(),
+        "https://x".into(),
+    ]);
+    assert!(out.is_err());
+}

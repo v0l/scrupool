@@ -87,6 +87,23 @@ Every setting is a flag or an environment variable. The flag wins.
 | `--worker-idle-secs` | `SCRUPLE_POOL_WORKER_IDLE_SECS` | `90` | a worker that sends nothing for this long is dropped |
 | `--wallet-passphrase` | `SCRUPLE_POOL_WALLET_PASSPHRASE` | none | encrypts `pool-wallet.json` at rest |
 | `--expose-public-miners` | `SCRUPLE_POOL_EXPOSE_PUBLIC_MINERS` | `false` | show shortened addresses, worker names and the fee address on the public API |
+| `--admin-pubkeys` | `SCRUPLE_POOL_ADMIN_PUBKEYS` | none | comma separated hex or npub keys allowed to call the admin API. Empty means the admin routes do not exist. A bad entry stops the start |
+| `--admin-listen` | `SCRUPLE_POOL_ADMIN_LISTEN` | none | separate bind address for the admin API, for example `127.0.0.1:8335`. Never on the public port |
+| `--admin-window-secs` | `SCRUPLE_POOL_ADMIN_WINDOW_SECS` | `60` | how far a signed request time may differ from now, at most 60 |
+
+## Operator API
+
+The admin API listens only on `--admin-listen` and only when `--admin-pubkeys` is set. Every request carries `Authorization: Nostr <base64 event>`, a NIP-98 event (kind 27235) with the absolute `u` URL, the `method`, and for any request with a body or a write a `payload` tag holding the sha256 of the body. A key outside the list gets 403, a bad or reused event 401, and ten failures from one address within the window lock it out for the rest of the window.
+
+The URL that is signed comes from `--site-url` when set, otherwise from the `Host` and `X-Forwarded-Proto` headers. Behind a proxy, set `--site-url` to the address the operator uses.
+
+For a shell, `scrupool admin-token --nsec-file <path or -> GET <url> [body]` prints the header. It reads the secret key from a file or stdin, is for local use only, and the key never goes on the command line.
+
+```bash
+curl -H "$(scrupool admin-token --nsec-file ~/.nsec GET https://pool.example/admin/api/v1/health)" https://pool.example/admin/api/v1/health
+```
+
+Routes: `/admin/api/v1/whoami`, `/admin/api/v1/health`, `/admin/api/v1/audit` and `/admin/api/v1/audit.jsonl`.
 
 ## Dashboard
 
