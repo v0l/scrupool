@@ -200,6 +200,7 @@ fn build_payout_tx(
 /// Settle matured blocks (confirming on-chain hash vs orphan) and broadcast multi-output payouts
 /// to miners exceeding `min_payout_grains`.
 pub async fn run_settlement_cycle(coord: &Arc<PoolCoordinator>) -> Result<(), String> {
+    let _gate = coord.controls.settlement_gate.lock().await;
     reconcile_pending_payouts(coord).await?;
 
     let info_val = coord.node_rpc_call("info", serde_json::json!({})).await?;
@@ -237,14 +238,14 @@ pub async fn run_settlement_cycle(coord: &Arc<PoolCoordinator>) -> Result<(), St
                     .settle_confirmed_block(
                         blk.height,
                         &blk.hash_hex,
-                        coord.config.fee_bps,
+                        coord.controls.fee_bps(),
                         fee_addr.as_deref(),
                     )
                     .map_err(|e| e.to_string())?;
                 eprintln!(
                     "[payouts] block #{} matured & settled (fee_bps={}, fee_addr={})",
                     blk.height,
-                    blk.fee_bps.unwrap_or(coord.config.fee_bps),
+                    blk.fee_bps.unwrap_or(coord.controls.fee_bps()),
                     fee_addr.as_deref().unwrap_or("none")
                 );
             }
@@ -260,6 +261,10 @@ pub async fn run_settlement_cycle(coord: &Arc<PoolCoordinator>) -> Result<(), St
             }
             None => {}
         }
+    }
+
+    if coord.controls.payouts_paused() {
+        return Ok(());
     }
 
     let min_payout = coord.config.min_payout_grains.max(DUST_FLOOR);

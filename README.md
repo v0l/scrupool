@@ -103,6 +103,19 @@ For a shell, `scrupool admin-token --nsec-file <path or -> GET <url> [body]` pri
 curl -H "$(scrupool admin-token --nsec-file ~/.nsec GET https://pool.example/admin/api/v1/health)" https://pool.example/admin/api/v1/health
 ```
 
+Write routes, all `POST` with a JSON body that must contain `"confirm": true`, and every one adds an audit row with the signer, the event id, and the before and after values:
+
+| Route | Body fields | Effect |
+|---|---|---|
+| `/admin/api/v1/payouts/pause` | `reason` | stops the settlement cycle from paying. Survives a restart |
+| `/admin/api/v1/payouts/resume` | none | resumes payouts |
+| `/admin/api/v1/payouts/settle` | none | runs one settlement cycle now, refused while paused |
+| `/admin/api/v1/miners/restrict` | `address`, `kind` (`ban` or `limit`), `reason`, `reject_text`, optional `expires_at`, `max_workers` for a limit | the miner sees `reject_text` when refused |
+| `/admin/api/v1/miners/unrestrict` | `address` | lifts a ban or limit |
+| `/admin/api/v1/settings` | any of `fee_bps` (at most 5000), `min_share_diff`, `target_share_secs` (5 to 300) | applies at once and survives a restart |
+
+`GET /admin/api/v1/controls` shows the pause flag, the current settings, their bounds and the restrictions. There is no route that edits balances, exports the wallet or spends outside the settlement code.
+
 Read routes, all `GET`: `/admin/api/v1/whoami`, `health` (node, template, process), `miners`, `shares` (rates, rejects by reason, verify queue and latency), `blocks`, `ledger` (balances owed, payouts, fees), `wallet` (spendable balance and solvency, read from the node), `audit` and `audit.jsonl`.
 
 ## Dashboard

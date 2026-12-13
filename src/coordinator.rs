@@ -21,6 +21,7 @@ use scruple::wallet::Wallet;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
+use crate::admin::controls::AdminControls;
 use crate::admin::metrics::PoolMetrics;
 use crate::verify::{mem_available_bytes, verifier_count, VerifierPool};
 use crate::config::PoolConfig;
@@ -262,6 +263,7 @@ pub struct PoolCoordinator {
     pub job_feed: watch::Sender<PublishedJob>,
     pub started_at_unix: u64,
     pub metrics: PoolMetrics,
+    pub controls: AdminControls,
     rpc_cookie_cache: Mutex<Option<String>>,
     sparkline_cache: Mutex<Option<(u64, HashMap<String, MinerSeries>)>>,
     inner: Mutex<CoordinatorInner>,
@@ -701,6 +703,8 @@ impl PoolCoordinator {
             mem_available_bytes(),
         );
         eprintln!("[pool] up to {verifier_capacity} RandomX verifier engines");
+        let controls = AdminControls::load(&ledger, &config)
+            .map_err(|e| format!("load admin state: {e}"))?;
         Ok(Arc::new(Self {
             config,
             params,
@@ -710,6 +714,7 @@ impl PoolCoordinator {
             job_feed,
             started_at_unix: now_unix_secs(),
             metrics: PoolMetrics::default(),
+            controls,
             rpc_cookie_cache: Mutex::new(None),
             sparkline_cache: Mutex::new(None),
             inner: Mutex::new(CoordinatorInner {
@@ -841,12 +846,12 @@ impl PoolCoordinator {
         let base_diff = self
             .config
             .initial_share_diff
-            .max(self.config.min_share_diff)
+            .max(self.controls.min_share_diff())
             .max(1);
         let start_diff = if reported_hps > 0 {
             reported_hps
-                .saturating_mul(self.config.target_share_secs.max(5))
-                .max(self.config.min_share_diff.max(1))
+                .saturating_mul(self.controls.target_share_secs().max(5))
+                .max(self.controls.min_share_diff().max(1))
         } else {
             base_diff
         };
@@ -878,13 +883,23 @@ impl PoolCoordinator {
         w
     }
 
+    pub fn connected_workers_for(&self, address: &str) -> usize {
+        self.inner
+            .lock()
+            .unwrap()
+            .workers
+            .values()
+            .filter(|w| w.address == address)
+            .count()
+    }
+
     pub fn unregister_worker(&self, worker_id: &str) {
         self.inner.lock().unwrap().workers.remove(worker_id);
     }
 
     pub fn update_worker_hps(&self, worker_id: &str, reported_hps: u64) -> Option<u64> {
-        let target_secs = self.config.target_share_secs.max(5);
-        let min_d = self.config.min_share_diff.max(1);
+        let target_secs = self.controls.target_share_secs().max(5);
+        let min_d = self.controls.min_share_diff().max(1);
         if let Some(w) = self.inner.lock().unwrap().workers.get_mut(worker_id) {
             w.reported_hps = reported_hps;
             if reported_hps > 0 && w.round_best_diff == 0 && w.window_shares == 0 {
@@ -1267,7 +1282,7 @@ impl PoolCoordinator {
                 return ShareSubmitOutcome {
                     accepted: false,
                     block_found: false,
-                    share_difficulty: self.config.min_share_diff,
+                    share_difficulty: self.controls.min_share_diff(),
                     account: MinerAccount::default(),
                     reason: Some("unknown worker session".into()),
                 };
@@ -1275,6 +1290,16 @@ impl PoolCoordinator {
             w.reported_hps = reported_hps;
             let (ns, ne) = w.nonce_range();
             let worker_snap = w.clone();
+
+            if let Some(text) = self.controls.ban_text(&worker_snap.address, now_secs) {
+                return ShareSubmitOutcome {
+                    accepted: false,
+                    block_found: false,
+                    share_difficulty: worker_snap.share_difficulty,
+                    account: MinerAccount::default(),
+                    reason: Some(text),
+                };
+            }
 
             if nonce < ns || nonce > ne {
                 let addr = worker_snap.address.clone();
@@ -1507,8 +1532,8 @@ impl PoolCoordinator {
                 guard.recent_shares.pop_front();
             }
 
-            let target_secs = self.config.target_share_secs.max(5) as f64;
-            let min_d = self.config.min_share_diff.max(1);
+            let target_secs = self.controls.target_share_secs().max(5) as f64;
+            let min_d = self.controls.min_share_diff().max(1);
             let nd = if let Some(w) = guard.workers.get_mut(worker_id) {
                 w.last_share_at = Instant::now();
                 w.round_best_diff = w.round_best_diff.max(roll_diff);
@@ -1573,7 +1598,7 @@ impl PoolCoordinator {
                         window_work,
                         round_work_snap,
                         expected_work,
-                        self.config.fee_bps,
+                        self.controls.fee_bps(),
                     ) {
                         Ok(_) => {
                             recorded = true;
@@ -1872,7 +1897,7 @@ impl PoolCoordinator {
             protocol: PROTOCOL_VERSION.to_string(),
             pool_name: self.config.pool_name.clone(),
             network: format!("{:?}", self.params.network).to_lowercase(),
-            fee_bps: self.config.fee_bps,
+            fee_bps: self.controls.fee_bps(),
             fee_address: if self.config.expose_public_miners {
                 self.active_fee_address()
             } else {
@@ -1984,7 +2009,7 @@ impl PoolCoordinator {
             0.0
         };
         let eff_fee_bps = if self.active_fee_address().is_some() {
-            u64::from(self.config.fee_bps.min(5_000))
+            u64::from(self.controls.fee_bps().min(5_000))
         } else {
             0
         };
@@ -2036,7 +2061,7 @@ impl PoolCoordinator {
         let mut earnings = miner_block_earnings(
             &blocks,
             &canon,
-            self.config.fee_bps,
+            self.controls.fee_bps(),
             self.active_fee_address().is_some(),
         );
         earnings.truncate(limit);
@@ -2045,7 +2070,7 @@ impl PoolCoordinator {
         entries.truncate(limit);
         Some(MinerEarningsResponse {
             address: canon,
-            fee_bps: self.config.fee_bps,
+            fee_bps: self.controls.fee_bps(),
             blocks: earnings,
             payouts: entries,
         })

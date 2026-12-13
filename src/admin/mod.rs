@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod controls;
 pub mod metrics;
 pub mod read;
 pub mod token;
@@ -6,16 +7,18 @@ pub mod token;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use axum::body::Bytes;
 use axum::extract::{Extension, Query, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::from_fn_with_state;
-use axum::response::IntoResponse;
-use axum::routing::get;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
 use axum::serve::ListenerExt;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
-use crate::coordinator::{now_unix_secs, NodeAndTemplatePulse, PoolCoordinator};
+use crate::coordinator::{canonicalize_pool_address, now_unix_secs, NodeAndTemplatePulse, PoolCoordinator};
+use controls::{Actor, RestrictionKind, SettingsPatch};
 use crate::web::SiteInfo;
 use auth::{npub, require_admin, AdminAuth, AdminIdentity};
 
@@ -59,6 +62,13 @@ pub fn admin_router(coord: Arc<PoolCoordinator>) -> Result<Router, String> {
         .route("/admin/api/v1/blocks", get(blocks))
         .route("/admin/api/v1/ledger", get(ledger_state))
         .route("/admin/api/v1/wallet", get(wallet))
+        .route("/admin/api/v1/controls", get(controls_state))
+        .route("/admin/api/v1/payouts/pause", post(pause_payouts))
+        .route("/admin/api/v1/payouts/resume", post(resume_payouts))
+        .route("/admin/api/v1/payouts/settle", post(settle_now))
+        .route("/admin/api/v1/miners/restrict", post(restrict_miner))
+        .route("/admin/api/v1/miners/unrestrict", post(unrestrict_miner))
+        .route("/admin/api/v1/settings", post(change_settings))
         .layer(from_fn_with_state(auth, require_admin))
         .with_state(state))
 }
@@ -179,6 +189,214 @@ async fn wallet(State(state): State<AdminState>) -> impl IntoResponse {
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
     Json(read::wallet_snapshot(&state.coord, owed).await).into_response()
+}
+
+async fn controls_state(State(state): State<AdminState>) -> impl IntoResponse {
+    let c = &state.coord.controls;
+    Json(serde_json::json!({
+        "payouts_paused": c.payouts_paused(),
+        "settings": c.settings(),
+        "restrictions": c.restrictions(),
+        "settings_bounds": {
+            "fee_bps_max": controls::FEE_BPS_MAX,
+            "target_share_secs_min": controls::TARGET_SHARE_SECS_MIN,
+            "target_share_secs_max": controls::TARGET_SHARE_SECS_MAX,
+            "min_share_diff_max": state.coord.config.initial_share_diff.max(state.coord.config.min_share_diff).max(1),
+        },
+    }))
+}
+
+fn refuse(status: StatusCode, message: impl Into<String>) -> Response {
+    (status, Json(serde_json::json!({ "error": message.into() }))).into_response()
+}
+
+fn parse_confirmed<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Response> {
+    #[derive(Deserialize)]
+    struct Confirm {
+        confirm: bool,
+    }
+    let confirm: Confirm = serde_json::from_slice(body)
+        .map_err(|_| refuse(StatusCode::BAD_REQUEST, "body must be json with confirm: true"))?;
+    if !confirm.confirm {
+        return Err(refuse(StatusCode::BAD_REQUEST, "confirm must be true"));
+    }
+    serde_json::from_slice(body).map_err(|e| refuse(StatusCode::BAD_REQUEST, e.to_string()))
+}
+
+fn actor(id: AdminIdentity) -> Actor {
+    Actor {
+        pubkey: id.pubkey_hex,
+        event_id: id.event_id_hex,
+    }
+}
+
+fn audited(result: Result<crate::ledger::AuditRecord, String>) -> Response {
+    match result {
+        Ok(record) => Json(record).into_response(),
+        Err(e) => refuse(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct PauseBody {
+    reason: String,
+}
+
+async fn pause_payouts(
+    State(state): State<AdminState>,
+    Extension(id): Extension<AdminIdentity>,
+    body: Bytes,
+) -> Response {
+    let req: PauseBody = match parse_confirmed(&body) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    audited(state.coord.controls.set_payouts_paused(
+        &state.coord.ledger,
+        &actor(id),
+        true,
+        &req.reason,
+        now_unix_secs(),
+    ))
+}
+
+async fn resume_payouts(
+    State(state): State<AdminState>,
+    Extension(id): Extension<AdminIdentity>,
+    body: Bytes,
+) -> Response {
+    if let Err(r) = parse_confirmed::<serde_json::Value>(&body) {
+        return r;
+    }
+    audited(state.coord.controls.set_payouts_paused(
+        &state.coord.ledger,
+        &actor(id),
+        false,
+        "",
+        now_unix_secs(),
+    ))
+}
+
+async fn settle_now(
+    State(state): State<AdminState>,
+    Extension(id): Extension<AdminIdentity>,
+    body: Bytes,
+) -> Response {
+    if let Err(r) = parse_confirmed::<serde_json::Value>(&body) {
+        return r;
+    }
+    let coord = &state.coord;
+    if coord.controls.payouts_paused() {
+        return refuse(StatusCode::CONFLICT, "payouts are paused");
+    }
+    let owed = |c: &PoolCoordinator| -> u64 {
+        c.ledger
+            .list_miners()
+            .map(|m| m.iter().map(|a| a.pending_grains).sum())
+            .unwrap_or(0)
+    };
+    let payouts = |c: &PoolCoordinator| c.ledger.list_payouts(usize::MAX).map(|p| p.len()).unwrap_or(0);
+    let before = format!("owed_grains={} payouts={}", owed(coord), payouts(coord));
+    let outcome = crate::payouts::run_settlement_cycle(coord).await;
+    let after = format!(
+        "owed_grains={} payouts={} result={}",
+        owed(coord),
+        payouts(coord),
+        match &outcome {
+            Ok(()) => "ok".to_owned(),
+            Err(e) => e.chars().take(200).collect(),
+        }
+    );
+    let record = coord.ledger.append_audit(&crate::ledger::AuditEntry {
+        at: now_unix_secs(),
+        pubkey: id.pubkey_hex,
+        event_id: id.event_id_hex,
+        action: "payouts.settle_now".into(),
+        target: "payouts".into(),
+        before,
+        after,
+    });
+    match (outcome, record) {
+        (Ok(()), Ok(record)) => Json(record).into_response(),
+        (Err(e), _) => refuse(StatusCode::BAD_GATEWAY, e),
+        (_, Err(e)) => refuse(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct RestrictBody {
+    address: String,
+    kind: RestrictionKind,
+    reason: String,
+    reject_text: String,
+    expires_at: Option<u64>,
+    max_workers: Option<usize>,
+}
+
+async fn restrict_miner(
+    State(state): State<AdminState>,
+    Extension(id): Extension<AdminIdentity>,
+    body: Bytes,
+) -> Response {
+    let req: RestrictBody = match parse_confirmed(&body) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let coord = &state.coord;
+    let Ok(address) = canonicalize_pool_address(&req.address, coord.config.network) else {
+        return refuse(StatusCode::BAD_REQUEST, "invalid miner address");
+    };
+    audited(coord.controls.restrict(
+        &coord.ledger,
+        &actor(id),
+        address,
+        req.kind,
+        &req.reason,
+        &req.reject_text,
+        req.expires_at,
+        req.max_workers,
+        now_unix_secs(),
+    ))
+}
+
+#[derive(Deserialize)]
+struct UnrestrictBody {
+    address: String,
+}
+
+async fn unrestrict_miner(
+    State(state): State<AdminState>,
+    Extension(id): Extension<AdminIdentity>,
+    body: Bytes,
+) -> Response {
+    let req: UnrestrictBody = match parse_confirmed(&body) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let coord = &state.coord;
+    let Ok(address) = canonicalize_pool_address(&req.address, coord.config.network) else {
+        return refuse(StatusCode::BAD_REQUEST, "invalid miner address");
+    };
+    audited(coord.controls.lift(&coord.ledger, &actor(id), &address, now_unix_secs()))
+}
+
+async fn change_settings(
+    State(state): State<AdminState>,
+    Extension(id): Extension<AdminIdentity>,
+    body: Bytes,
+) -> Response {
+    let patch: SettingsPatch = match parse_confirmed(&body) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let coord = &state.coord;
+    audited(coord.controls.apply_settings(
+        &coord.ledger,
+        &coord.config,
+        &actor(id),
+        &patch,
+        now_unix_secs(),
+    ))
 }
 
 #[derive(Deserialize)]

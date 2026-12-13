@@ -24,9 +24,11 @@ fn pubkey_hex(sk: &SecretKey) -> String {
 }
 
 fn coord_with(admins: &[String], site_url: Option<&str>, window: u64) -> std::sync::Arc<PoolCoordinator> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
-        "scrupool_admin_{}_{}",
+        "scrupool_admin_{}_{}_{}",
         std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -311,7 +313,15 @@ async fn audit_rows_are_listed_newest_first_and_exported_as_json_lines() {
     for i in 0..3 {
         coord
             .ledger
-            .append_audit(100 + i, "pk", "ev", "test.action", &format!("t{i}"), "a", "b")
+            .append_audit(&scrupool::ledger::AuditEntry {
+                at: 100 + i,
+                pubkey: "pk".into(),
+                event_id: "ev".into(),
+                action: "test.action".into(),
+                target: format!("t{i}"),
+                before: "a".into(),
+                after: "b".into(),
+            })
             .unwrap();
     }
     let path = "/admin/api/v1/audit?limit=2";
@@ -402,4 +412,265 @@ fn admin_token_header_is_accepted_by_the_verifier() {
         "https://x".into(),
     ]);
     assert!(out.is_err());
+}
+
+async fn post(
+    app: &axum::Router,
+    sk: &SecretKey,
+    path: &str,
+    body: &str,
+) -> (StatusCode, serde_json::Value) {
+    let signed = header_for(sk, "POST", path, Some(body.as_bytes()));
+    let (status, text) = call(app, "POST", path, Some(&signed), body).await;
+    (status, serde_json::from_str(&text).unwrap_or(serde_json::Value::Null))
+}
+
+fn audit_rows(coord: &PoolCoordinator) -> Vec<scrupool::ledger::AuditRecord> {
+    let mut rows = coord.ledger.list_audit(None, 1000).unwrap();
+    rows.reverse();
+    rows
+}
+
+fn devnet_address() -> String {
+    use scruple::crypto::format_address_bech32m;
+    use scruple::params::Network;
+    use scruple::wallet::Wallet;
+    let (w, _) = Wallet::create_new();
+    format_address_bech32m(Network::Devnet, 1, &w.keys[0].addr_hash().unwrap())
+}
+
+#[tokio::test]
+async fn pause_and_resume_payouts_need_confirm_and_leave_audit_rows() {
+    let (app, coord) = app(&admin_a());
+    let sk = secret(SECRET_A);
+    let who = admin_a()[0].clone();
+    let url = "/admin/api/v1/payouts/pause";
+
+    assert_eq!(post(&app, &sk, url, r#"{"reason":"audit"}"#).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(post(&app, &sk, url, r#"{"confirm":false,"reason":"audit"}"#).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(post(&app, &sk, url, r#"{"confirm":true,"reason":""}"#).await.0, StatusCode::BAD_REQUEST);
+    assert!(!coord.controls.payouts_paused());
+    assert!(audit_rows(&coord).is_empty());
+
+    let (status, row) = post(&app, &sk, url, r#"{"confirm":true,"reason":"checking books"}"#).await;
+    assert_eq!(status, StatusCode::OK, "{row}");
+    assert!(coord.controls.payouts_paused());
+    assert_eq!(row["pubkey"], who);
+    assert_eq!(row["action"], "payouts.pause");
+    assert_eq!(row["before"], "paused=false");
+    assert!(row["after"].as_str().unwrap().contains("checking books"));
+    assert_eq!(row["event_id"].as_str().unwrap().len(), 64);
+
+    let (status, row) = post(&app, &sk, "/admin/api/v1/payouts/resume", r#"{"confirm":true}"#).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!coord.controls.payouts_paused());
+    assert_eq!(row["action"], "payouts.resume");
+    assert_eq!(audit_rows(&coord).len(), 2);
+}
+
+#[tokio::test]
+async fn paused_state_survives_a_restart() {
+    let dir = std::env::temp_dir().join(format!("scrupool_admin_restart_{}", std::process::id()));
+    let make = |dir: &std::path::Path| {
+        let mut cfg = PoolConfig::try_parse_from(["scrupool", "--network", "devnet"]).unwrap();
+        cfg.data_dir = dir.to_path_buf();
+        cfg
+    };
+    {
+        let coord = PoolCoordinator::open(make(&dir)).unwrap();
+        let actor = scrupool::admin::controls::Actor { pubkey: "p".into(), event_id: "e".into() };
+        coord.controls.set_payouts_paused(&coord.ledger, &actor, true, "x", 1).unwrap();
+        coord
+            .controls
+            .apply_settings(
+                &coord.ledger,
+                &coord.config,
+                &actor,
+                &scrupool::admin::controls::SettingsPatch { fee_bps: Some(77), ..Default::default() },
+                2,
+            )
+            .unwrap();
+    }
+    let reopened = PoolCoordinator::open(make(&dir)).unwrap();
+    assert!(reopened.controls.payouts_paused());
+    assert_eq!(reopened.controls.fee_bps(), 77);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_paused_pool_refuses_settle_now_and_pays_nothing() {
+    let (app, coord) = app(&admin_a());
+    let sk = secret(SECRET_A);
+    post(&app, &sk, "/admin/api/v1/payouts/pause", r#"{"confirm":true,"reason":"hold"}"#).await;
+    let (status, _) = post(&app, &sk, "/admin/api/v1/payouts/settle", r#"{"confirm":true}"#).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(audit_rows(&coord).len(), 1);
+    assert!(coord.ledger.list_payouts(10).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn settle_now_runs_the_cycle_and_records_the_outcome() {
+    let (app, coord) = app(&admin_a());
+    let sk = secret(SECRET_A);
+    let url = "/admin/api/v1/payouts/settle";
+    assert_eq!(post(&app, &sk, url, r#"{}"#).await.0, StatusCode::BAD_REQUEST);
+    assert!(audit_rows(&coord).is_empty());
+
+    let (status, body) = post(&app, &sk, url, r#"{"confirm":true}"#).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    let rows = audit_rows(&coord);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].action, "payouts.settle_now");
+    assert!(rows[0].before.starts_with("owed_grains=0"));
+    assert!(rows[0].after.contains("result="));
+}
+
+#[tokio::test]
+async fn banning_a_miner_refuses_registration_and_shares_until_lifted() {
+    let (app, coord) = app(&admin_a());
+    let sk = secret(SECRET_A);
+    let addr = devnet_address();
+    let url = "/admin/api/v1/miners/restrict";
+    let body = format!(
+        r#"{{"confirm":true,"address":"{addr}","kind":"ban","reason":"abuse","reject_text":"banned: contact the operator"}}"#
+    );
+
+    let bad = body.replace(&addr, "not-an-address");
+    assert_eq!(post(&app, &sk, url, &bad).await.0, StatusCode::BAD_REQUEST);
+    let no_text = body.replace("banned: contact the operator", "");
+    assert_eq!(post(&app, &sk, url, &no_text).await.0, StatusCode::BAD_REQUEST);
+    let past = body.replace(r#""kind":"ban""#, r#""kind":"ban","expires_at":5"#);
+    assert_eq!(post(&app, &sk, url, &past).await.0, StatusCode::BAD_REQUEST);
+    assert!(audit_rows(&coord).is_empty());
+    assert!(coord.controls.registration_refusal(&addr, 0, now_unix_secs()).is_none());
+
+    let (status, row) = post(&app, &sk, url, &body).await;
+    assert_eq!(status, StatusCode::OK, "{row}");
+    assert_eq!(row["action"], "miner.ban");
+    assert_eq!(row["target"], addr);
+    assert_eq!(
+        coord.controls.registration_refusal(&addr, 0, now_unix_secs()).as_deref(),
+        Some("banned: contact the operator")
+    );
+    let worker = coord.register_worker(addr.clone(), "rig".into(), "t".into(), 0);
+    let out = coord.handle_submit_share(&worker.worker_id, "j1-1", 1, 0).await;
+    assert!(!out.accepted);
+    assert_eq!(out.reason.as_deref(), Some("banned: contact the operator"));
+
+    let lift = format!(r#"{{"confirm":true,"address":"{addr}"}}"#);
+    let (status, row) = post(&app, &sk, "/admin/api/v1/miners/unrestrict", &lift).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(row["action"], "miner.unrestrict");
+    assert!(row["before"].as_str().unwrap().contains("abuse"));
+    assert!(coord.controls.registration_refusal(&addr, 0, now_unix_secs()).is_none());
+    let lift_again = format!(r#"{{"confirm":true,"address":"{addr}","again":1}}"#);
+    assert_eq!(post(&app, &sk, "/admin/api/v1/miners/unrestrict", &lift_again).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(audit_rows(&coord).len(), 2);
+}
+
+#[tokio::test]
+async fn limits_cap_concurrent_workers_and_expire() {
+    let (app, coord) = app(&admin_a());
+    let sk = secret(SECRET_A);
+    let addr = devnet_address();
+    let url = "/admin/api/v1/miners/restrict";
+    let missing_cap = format!(r#"{{"confirm":true,"address":"{addr}","kind":"limit","reason":"r","reject_text":"too many rigs"}}"#);
+    assert_eq!(post(&app, &sk, url, &missing_cap).await.0, StatusCode::BAD_REQUEST);
+    let soon = now_unix_secs() + 3600;
+    let ok = format!(r#"{{"confirm":true,"address":"{addr}","kind":"limit","reason":"r","reject_text":"too many rigs","max_workers":2,"expires_at":{soon}}}"#);
+    assert_eq!(post(&app, &sk, url, &ok).await.0, StatusCode::OK);
+    let now = now_unix_secs();
+    assert!(coord.controls.registration_refusal(&addr, 1, now).is_none());
+    assert_eq!(coord.controls.registration_refusal(&addr, 2, now).as_deref(), Some("too many rigs"));
+    assert!(coord.controls.registration_refusal(&addr, 2, soon + 1).is_none());
+    assert!(coord.controls.ban_text(&addr, now).is_none());
+}
+
+#[tokio::test]
+async fn settings_change_inside_bounds_only_and_take_effect() {
+    let (app, coord) = app(&admin_a());
+    let sk = secret(SECRET_A);
+    let url = "/admin/api/v1/settings";
+    for bad in [
+        r#"{"confirm":true,"fee_bps":5001}"#,
+        r#"{"confirm":true,"min_share_diff":0}"#,
+        r#"{"confirm":true,"min_share_diff":999999999}"#,
+        r#"{"confirm":true,"target_share_secs":1}"#,
+        r#"{"confirm":true,"target_share_secs":99999}"#,
+        r#"{"confirm":true,"fee_bps":-1}"#,
+        r#"{"confirm":true}"#,
+        r#"{"fee_bps":10}"#,
+    ] {
+        assert_eq!(post(&app, &sk, url, bad).await.0, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    assert!(audit_rows(&coord).is_empty());
+    assert_eq!(coord.controls.fee_bps(), 0);
+
+    let (status, row) = post(&app, &sk, url, r#"{"confirm":true,"fee_bps":250,"target_share_secs":30}"#).await;
+    assert_eq!(status, StatusCode::OK, "{row}");
+    assert_eq!(row["action"], "settings.change");
+    assert!(row["before"].as_str().unwrap().contains("\"fee_bps\":0"));
+    assert!(row["after"].as_str().unwrap().contains("\"fee_bps\":250"));
+    assert_eq!(coord.controls.fee_bps(), 250);
+    assert_eq!(coord.controls.target_share_secs(), 30);
+}
+
+#[tokio::test]
+async fn write_routes_refuse_reads_unsigned_calls_and_hostile_bodies() {
+    let sk = secret(SECRET_A);
+    for path in [
+        "/admin/api/v1/payouts/pause",
+        "/admin/api/v1/payouts/resume",
+        "/admin/api/v1/payouts/settle",
+        "/admin/api/v1/miners/restrict",
+        "/admin/api/v1/miners/unrestrict",
+        "/admin/api/v1/settings",
+    ] {
+        let (app, coord) = self::app(&admin_a());
+        let body = r#"{"confirm":true,"reason":"x"}"#;
+        assert_eq!(call(&app, "POST", path, None, body).await.0, StatusCode::UNAUTHORIZED, "{path}");
+        let get_signed = header_for(&sk, "GET", path, None);
+        assert_eq!(call(&app, "GET", path, Some(&get_signed), "").await.0, StatusCode::METHOD_NOT_ALLOWED, "{path}");
+        let other = header_for(&secret(SECRET_B), "POST", path, Some(body.as_bytes()));
+        assert_eq!(call(&app, "POST", path, Some(&other), body).await.0, StatusCode::FORBIDDEN, "{path}");
+        let long = "x".repeat(15_000);
+        for hostile in ["", "null", "[]", "{", "\u{0}", long.as_str(), r#"{"confirm":"yes"}"#] {
+            let (status, _) = post(&app, &sk, path, hostile).await;
+            assert!(status.is_client_error(), "{path} {hostile:?} {status}");
+        }
+        assert!(audit_rows(&coord).is_empty(), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_signed_write_cannot_be_replayed_or_moved_to_another_action() {
+    let (app, coord) = app(&admin_a());
+    let sk = secret(SECRET_A);
+    let pause = "/admin/api/v1/payouts/pause";
+    let body = r#"{"confirm":true,"reason":"once"}"#;
+    let signed = header_for(&sk, "POST", pause, Some(body.as_bytes()));
+    assert_eq!(call(&app, "POST", pause, Some(&signed), body).await.0, StatusCode::OK);
+    assert_eq!(call(&app, "POST", pause, Some(&signed), body).await.0, StatusCode::UNAUTHORIZED);
+
+    let signed = header_for(&sk, "POST", pause, Some(body.as_bytes()));
+    assert_eq!(call(&app, "POST", "/admin/api/v1/payouts/resume", Some(&signed), body).await.0, StatusCode::UNAUTHORIZED);
+    assert!(coord.controls.payouts_paused());
+    let other_body = r#"{"confirm":true,"reason":"twice"}"#;
+    let signed = header_for(&sk, "POST", pause, Some(body.as_bytes()));
+    assert_eq!(call(&app, "POST", pause, Some(&signed), other_body).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(audit_rows(&coord).len(), 1);
+}
+
+#[tokio::test]
+async fn controls_state_lists_pause_settings_and_restrictions() {
+    let (app, _) = app(&admin_a());
+    let path = "/admin/api/v1/controls";
+    let signed = header_for(&secret(SECRET_A), "GET", path, None);
+    let (status, body) = call(&app, "GET", path, Some(&signed), "").await;
+    assert_eq!(status, StatusCode::OK);
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["payouts_paused"], false);
+    assert_eq!(v["settings"]["fee_bps"], 0);
+    assert_eq!(v["settings_bounds"]["fee_bps_max"], 5000);
+    assert!(v["restrictions"].as_array().unwrap().is_empty());
 }

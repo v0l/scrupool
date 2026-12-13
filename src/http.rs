@@ -268,6 +268,22 @@ async fn handle_worker_socket(mut ws: WebSocket, coord: Arc<PoolCoordinator>, ip
         }
     };
 
+    if let Some(text) = coord.controls.registration_refusal(
+        &canon_addr,
+        coord.connected_workers_for(&canon_addr),
+        now_unix_secs(),
+    ) {
+        let _ = send_json(
+            &mut ws,
+            &PoolServerMsg::Error {
+                code: "restricted".into(),
+                message: text,
+            },
+        )
+        .await;
+        return;
+    }
+
     let worker_state = coord.register_worker(
         canon_addr.clone(),
         if worker.trim().is_empty() {
@@ -292,7 +308,7 @@ async fn handle_worker_socket(mut ws: WebSocket, coord: Arc<PoolCoordinator>, ip
         protocol: PROTOCOL_VERSION.to_string(),
         pool_name: coord.config.pool_name.clone(),
         network: format!("{:?}", coord.params.network).to_lowercase(),
-        fee_bps: coord.config.fee_bps,
+        fee_bps: coord.controls.fee_bps(),
         maturity: coord.params.coinbase_maturity,
         min_payout_grains: coord.config.min_payout_grains,
         worker_id: worker_id.clone(),

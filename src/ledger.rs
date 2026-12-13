@@ -19,6 +19,7 @@ const META_TABLE: TableDefinition<&str, u64> = TableDefinition::new("meta");
 const META_NEXT_SHARE_SEQ: &str = "next_share_seq";
 const META_NEXT_PAYOUT_SEQ: &str = "next_payout_seq";
 const AUDIT_TABLE: TableDefinition<u64, &[u8]> = TableDefinition::new("admin_audit");
+const ADMIN_STATE_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("admin_state");
 const META_NEXT_AUDIT_SEQ: &str = "next_audit_seq";
 const AUDIT_FIELD_MAX_CHARS: usize = 2048;
 const HISTORY_TABLE: TableDefinition<u64, &[u8]> = TableDefinition::new("hashrate_history");
@@ -152,6 +153,42 @@ pub struct AuditRecord {
 
 fn clip_audit_field(value: &str) -> String {
     value.chars().take(AUDIT_FIELD_MAX_CHARS).collect()
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AuditEntry {
+    pub at: u64,
+    pub pubkey: String,
+    pub event_id: String,
+    pub action: String,
+    pub target: String,
+    pub before: String,
+    pub after: String,
+}
+
+fn write_audit(
+    tx: &redb::WriteTransaction,
+    entry: &AuditEntry,
+) -> Result<AuditRecord, LedgerError> {
+    let mut meta = tx.open_table(META_TABLE)?;
+    let seq = meta
+        .get(META_NEXT_AUDIT_SEQ)?
+        .map(|v| v.value())
+        .unwrap_or(1);
+    meta.insert(META_NEXT_AUDIT_SEQ, seq + 1)?;
+    let record = AuditRecord {
+        seq,
+        at: entry.at,
+        pubkey: clip_audit_field(&entry.pubkey),
+        event_id: clip_audit_field(&entry.event_id),
+        action: clip_audit_field(&entry.action),
+        target: clip_audit_field(&entry.target),
+        before: clip_audit_field(&entry.before),
+        after: clip_audit_field(&entry.after),
+    };
+    let bytes = serde_json::to_vec(&record)?;
+    tx.open_table(AUDIT_TABLE)?.insert(seq, bytes.as_slice())?;
+    Ok(record)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -515,6 +552,7 @@ impl PoolLedger {
             let _ = tx.open_table(PAYOUTS_TABLE)?;
             let _ = tx.open_table(META_TABLE)?;
             let _ = tx.open_table(AUDIT_TABLE)?;
+            let _ = tx.open_table(ADMIN_STATE_TABLE)?;
         }
         tx.commit()?;
         Ok(Self {
@@ -760,39 +798,60 @@ impl PoolLedger {
         Ok(out)
     }
 
-    pub fn append_audit(
+    pub fn append_audit(&self, entry: &AuditEntry) -> Result<AuditRecord, LedgerError> {
+        let _guard = self.write_lock.lock().unwrap();
+        let tx = self.db.begin_write()?;
+        let record = write_audit(&tx, entry)?;
+        tx.commit()?;
+        Ok(record)
+    }
+
+    pub fn admin_state_get(&self, key: &str) -> Result<Option<String>, LedgerError> {
+        let tx = self.db.begin_read()?;
+        let table = tx.open_table(ADMIN_STATE_TABLE)?;
+        let value = table
+            .get(key)?
+            .map(|v| String::from_utf8_lossy(v.value()).into_owned());
+        Ok(value)
+    }
+
+    pub fn admin_state_list(&self, prefix: &str) -> Result<Vec<(String, String)>, LedgerError> {
+        let tx = self.db.begin_read()?;
+        let table = tx.open_table(ADMIN_STATE_TABLE)?;
+        let mut out = Vec::new();
+        for item in table.range(prefix..)? {
+            let (k, v) = item?;
+            if !k.value().starts_with(prefix) {
+                break;
+            }
+            out.push((
+                k.value().to_owned(),
+                String::from_utf8_lossy(v.value()).into_owned(),
+            ));
+        }
+        Ok(out)
+    }
+
+    pub fn admin_state_apply(
         &self,
-        at: u64,
-        pubkey: &str,
-        event_id: &str,
-        action: &str,
-        target: &str,
-        before: &str,
-        after: &str,
+        key: &str,
+        value: Option<&str>,
+        entry: &AuditEntry,
     ) -> Result<AuditRecord, LedgerError> {
         let _guard = self.write_lock.lock().unwrap();
         let tx = self.db.begin_write()?;
-        let record;
         {
-            let mut meta = tx.open_table(META_TABLE)?;
-            let seq = meta
-                .get(META_NEXT_AUDIT_SEQ)?
-                .map(|v| v.value())
-                .unwrap_or(1);
-            meta.insert(META_NEXT_AUDIT_SEQ, seq + 1)?;
-            record = AuditRecord {
-                seq,
-                at,
-                pubkey: clip_audit_field(pubkey),
-                event_id: clip_audit_field(event_id),
-                action: clip_audit_field(action),
-                target: clip_audit_field(target),
-                before: clip_audit_field(before),
-                after: clip_audit_field(after),
-            };
-            let bytes = serde_json::to_vec(&record)?;
-            tx.open_table(AUDIT_TABLE)?.insert(seq, bytes.as_slice())?;
+            let mut table = tx.open_table(ADMIN_STATE_TABLE)?;
+            match value {
+                Some(v) => {
+                    table.insert(key, v.as_bytes())?;
+                }
+                None => {
+                    table.remove(key)?;
+                }
+            }
         }
+        let record = write_audit(&tx, entry)?;
         tx.commit()?;
         Ok(record)
     }
