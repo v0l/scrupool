@@ -23,6 +23,35 @@ The benches are ignored in a normal `cargo test` run. They start the real pool c
 
 AMD Ryzen Threadripper 9960X, 24 cores and 48 threads, 62 GB RAM, Linux 6.12, release build. The host was busy on purpose during every run (a desktop miner and other work): the load average is printed next to every row, and was about 60 on 48 threads. Absolute numbers on an idle server will be lower. Ratios between rows taken in the same run are what the changes below are judged on.
 
+## Summary: before and after
+
+Before: 2026-12-13 at `d4f8101`, load about 60. After: 2026-12-13 at `d747eb4`, load 63 to 66, every bench rerun at that commit. Milliseconds, p50 / p95. The row by row tables and the reasons are below.
+
+| measurement | before | after |
+|---|---|---|
+| real devnet node, 1 miner: block on node to miner holding job | 691 / 1367 | 25.4 / 42.3 |
+| real devnet node, 100 miners: block on node to last miner holding job | 879 / 1028 | 24.0 / 24.3 |
+| fake node, 1 miner: tip change to miner holding job | 1136 / 1414 | 18.7 / 24.6 |
+| fake node, 10 miners: tip change to last miner holding job | 539 / 1437 | 10.2 / 22.8 |
+| fake node, 100 miners: tip change to last miner holding job | 1189 / 1471 | 16.3 / 23.9 |
+| fake node, 1000 miners: tip change to last miner holding job | 292 / 1258 | 35.0 / 37.9 |
+| 1 connected: connect to first job | 45.98 / 48.01 | 0.098 / 0.361 |
+| 100 connected: connect to first job | 47.93 / 51.95 | 0.099 / 1.99 |
+| 1000 connected: connect to first job | 43.96 / 51.45 | 0.079 / 0.744 |
+| 1000 connected: reconnect same address and worker to first job | 44.01 / 48.03 | 0.079 / 1.54 |
+| 1 submitter: share, coordinator total | 27.07 / 33.22 | 29.85 / 39.72 |
+| 4 submitters: share, coordinator total | 99.56 / 120 | 29.36 / 37.14 |
+| 16 submitters: share, coordinator total | 382 / 417 | 69.01 / 101 |
+| 1 submitter: websocket submit to ack | 28.11 / 37.58 | 28.86 / 36.58 |
+| 4 submitters: websocket submit to ack | 101 / 115 | 30.97 / 43.44 |
+| 16 submitters: websocket submit to ack | 381 / 421 | 68.57 / 87.58 |
+| share received to `submit_block` sent | 28.89 / 31.90 | 30.77 / 34.40 |
+| `info` via `node_rpc_call`, real devnet node | 25.16 / 28.02 | 25.17 / 28.32 |
+| ledger commit per share | 1.74 / 6.19 | 1.74 / 6.05 |
+| RandomX light hash | 24.72 / 27.49 | 26.82 / 35.40 |
+
+The 16 submitter after run had 8 verifier engines, because the host had about 4 GB available at that moment and the pool sizes itself by memory (an earlier run with 10 GB available had 22 engines and 0.001 ms pool wait), so 35 ms of its 69 ms is waiting for an engine. The share to `submit_block` time is the RandomX hash in both runs; the ledger write it no longer waits on is about 1.7 ms, inside the noise of a 24 to 27 ms hash on a host at load 65. The `info` round trip and the per share hash and ledger costs did not change on purpose: they are the node's 25 ms accept sleep, RandomX light mode and one fsync, discussed under decisions.
+
 ## Before
 
 Measured on 2026-12-13 at commit `d4f8101` (the bench added, pool code unchanged apart from timing hooks).
@@ -220,7 +249,7 @@ The ledger itself is written in the same order and with the same values as befor
 | share received to `submit_block` sent | 28.89 | 32.03 | 25.94 | 27.50 |
 | share received to ack ready on a block | 51.98 | 62.42 | 49.78 | 70.37 |
 
-What is left before the submit is the RandomX light hash (about 24 ms). The ack on a block still waits for the found block record, the pool address rotation (a `seen_addresses` RPC) and a fresh template (a `get_block_template` RPC), so the new job reaches miners straight after the block. Against a stock node those two RPCs cost about 25 ms each.
+What is left before the submit is the RandomX light hash (about 24 ms). The final run at `d747eb4` measured 30.77 ms p50 on a busier host, so the 1.7 ms saved is smaller than the run to run noise of the hash; the change matters most under concurrency, where the ledger lock wait reached 17.8 ms p50. The ack on a block still waits for the found block record, the pool address rotation (a `seen_addresses` RPC) and a fresh template (a `get_block_template` RPC), so the new job reaches miners straight after the block. Against a stock node those two RPCs cost about 25 ms each.
 
 ## Decisions with numbers, nothing changed
 
