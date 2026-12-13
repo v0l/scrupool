@@ -5,7 +5,7 @@
 ```bash
 cd web && bun install --frozen-lockfile && bun run build && cd ..
 cargo build --release
-cargo test --release --lib --test payout_settlement --test site
+cargo test --release --lib --test payout_settlement --test site --test job_feed --test block_submit
 cd web && bun test && bun run check
 ```
 
@@ -33,4 +33,4 @@ Cargo builds compile RandomX. Run them with a memory cap of several GB.
 
 ## Where things are
 
-See `docs/protocol.md` for the wire protocol.
+See `docs/protocol.md` for the wire protocol and `docs/latency.md` for the latency benches (`tests/latency.rs`, ignored by default) and what they measured.

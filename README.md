@@ -146,7 +146,16 @@ cargo test --release
 cd web && bun test && bun run check
 ```
 
-The Rust tests include a payout settlement suite and a site test that serves the dashboard through the real router. The end to end test `end_to_end_pool_mining_maturity_and_fee_batch_payout` in `tests/pool_roundtrip.rs` currently fails on a share count check and stops the rest of that file, so run `cargo test --release --lib --test payout_settlement --test site` for a clean result.
+The Rust tests include a payout settlement suite, a site test that serves the dashboard through the real router, and `tests/job_feed.rs` and `tests/block_submit.rs` for job delivery and found block ordering. The end to end test `end_to_end_pool_mining_maturity_and_fee_batch_payout` in `tests/pool_roundtrip.rs` currently fails on a share count check and stops the rest of that file, so run `cargo test --release --lib --test payout_settlement --test site --test job_feed --test block_submit` for a clean result.
+
+The latency benches are ignored by default. Run them with:
+
+```bash
+ulimit -n 65536
+cargo test --release --test latency -- --ignored --nocapture --test-threads 1
+```
+
+They start the pool against a fake node and fake miners inside the test process, plus a real devnet node for the RPC numbers. Results and the changes they led to are in `docs/latency.md`.
 
 The wire protocol is in `docs/protocol.md`.
 

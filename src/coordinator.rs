@@ -1360,8 +1360,8 @@ impl PoolCoordinator {
             Ok(acct) => acct,
             Err(e) if block_submission.is_some() => {
                 eprintln!(
-                    "[pool] CRITICAL failed to record the winning share for {}: {e}; recording its block anyway",
-                    worker.address
+                    "[pool] CRITICAL failed to record the winning share address={} worker={} difficulty={} height={} timestamp={}: {e}; recording its block without it",
+                    worker.address, worker.worker_name, credited_diff, block_height, now_secs
                 );
                 MinerAccount::default()
             }

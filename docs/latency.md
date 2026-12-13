@@ -206,6 +206,15 @@ A slow miner only blocks its own session task: the send happens inside that sess
 
 A winning share waited for its ledger write (1.7 ms alone, up to 17.8 ms p50 under 16 concurrent submitters) and the vardiff update before `submit_block` went out. Now `submit_block` is sent right after the hash check. The share is then written and the found block recorded in the same order as before, so the PPLNS snapshot in `record_found_block` still includes the winning share. If the winning share's ledger write fails after the node accepted the block, the block is still recorded (before, a failed share write returned early and lost the block record too). `found_block_reaches_the_node_before_the_share_is_written` (in `tests/block_submit.rs`) failed before the change: the ledger already held the winning share when the fake node saw `submit_block`.
 
+What runs before the submit is unchanged and still all of it: unknown worker, nonce outside the worker's slice, unknown or expired job, duplicate nonce (inserted into the job's nonce set under the coordinator lock, so two copies of a share cannot both pass), the RandomX hash, and the share target check. A share on a superseded job (the tip moved, inside the 2 s grace) is still credited as a share and is never submitted as a block. Tests: `duplicate_winning_share_is_rejected_before_submit_block` (the same winning nonce twice: one `submit_block`, one accepted share, one rejected share with reason `duplicate share`; out of slice and unknown job reasons unchanged) and `winning_share_on_a_superseded_job_is_credited_but_never_submitted`.
+
+Crash and failure cases, and what each does to PPLNS:
+
+1. The pool dies after `submit_block` and before the share write. Neither the winning share nor the block is in the ledger, so they cannot disagree after a restart: the share and the block record are each one redb transaction, and the block record is only written after the share. The block is on chain paying the pool wallet but not in the ledger, so its reward is not split to miners until the operator records it. That was already true before this change for a crash between `submit_block` and `record_found_block`; the window now also covers the share write, about 1.7 ms longer. `pool_killed_after_submit_block_restarts_with_share_and_block_both_absent` stops the pool while the fake node is inside `submit_block`, restarts it on the same data dir, and checks that the ledger holds neither the winning share nor a block, that the other miner's 3 shares are intact, and that the next block found pays only shares the ledger holds.
+2. The node accepted the block, then the share write fails twice (disk full, I/O error). Before this change that returned early and the block was never recorded at all. Now the block is recorded without the winning share, and the log line names the address, worker, difficulty, height and timestamp, so the operator can add it by hand. The loss to the finder is one share's weight: its difficulty divided by the window work (`--pplns-window-factor` times the expected block work, 2 blocks of work by default). Because vardiff keeps share difficulty near `--target-share-secs` of a worker's hashrate, that is about 20 s of the finder's work out of a window of two block times, so a fraction of a percent of the reward. If the share write fails, the found block write on the same database is likely to fail too, and then the log line `block ... is NOT in the ledger; credit it manually` already covers it.
+
+The ledger itself is written in the same order and with the same values as before. `share_sequence_replayed_in_the_old_order_gives_the_same_ledger_state` sends 40 shares from three miners through the live pool on an easy target (so several of them are blocks), then replays the same sequence (address, credited difficulty, block found) through the ledger calls in the old order, share then block, into a second ledger, and compares every block's PPLNS weights, reward and finder and every miner's accepted shares, blocks found and pending balance.
+
 | measurement | before p50 | before p99 | after p50 | after p99 |
 |---|---|---|---|---|
 | share received to `submit_block` sent | 28.89 | 32.03 | 25.94 | 27.50 |
@@ -214,6 +223,12 @@ A winning share waited for its ledger write (1.7 ms alone, up to 17.8 ms p50 und
 What is left before the submit is the RandomX light hash (about 24 ms). The ack on a block still waits for the found block record, the pool address rotation (a `seen_addresses` RPC) and a fresh template (a `get_block_template` RPC), so the new job reaches miners straight after the block. Against a stock node those two RPCs cost about 25 ms each.
 
 ## Decisions with numbers, nothing changed
+
+### Connection cost, keepalive and idle timeout
+
+With 1000 miners connected, the test process (pool and all fake miners together) grew by 265 kB per miner, so the pool side is at most that. Each miner is one tokio task and one socket. Accept to first job is 0.08 to 0.11 ms p50 at 1, 100 and 1000 connected, and a reconnect costs the same, so a dropped connection costs a miner about one round trip plus its own reconnect backoff.
+
+The pool pings every `min(--worker-idle-secs / 3, 15 s)` and drops a miner after `--worker-idle-secs` (90 s) with nothing received. Both match the released miner's own timers in the node crate's `pool.rs`: the miner pings every 15 s (`PING_INTERVAL`) and drops the pool after 45 s with nothing received (`IDLE_READ_TIMEOUT`). The pool's 15 s ping means the miner sees traffic three times inside its 45 s window, and the pool's 90 s limit is six missed miner pings. Nothing measured here argues for other values, so they stay.
 
 ### Ledger durability stays immediate
 
