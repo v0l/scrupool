@@ -2,7 +2,60 @@
 
 ## Current servers
 
-Two virtual machines run Debian 13, one for mainnet and one for testnet. Each runs three services under systemd as the `scruple` user:
+Two virtual machines run Debian 13, one for mainnet and one for testnet.
+
+| Server | How it runs |
+|---|---|
+| mainnet | systemd, described below |
+| testnet | Docker Compose, described in the next section |
+
+## Testnet: Docker Compose
+
+The testnet VM runs the node and the pool as two containers from `/opt/scrupool/compose.yaml`, with settings in `/opt/scrupool/.env` (mode 0600). Docker and Compose come from the Debian packages `docker.io` and `docker-compose`, so the command is `docker-compose`. The images are `scrupool` and `scrupool-node`, built on a workstation and copied over with `docker save` and `docker load`.
+
+The containers use the existing state directories, `/var/lib/scruple` for the node and `/var/lib/scruple-pool` for the pool, and run as the `scruple` user (uid 999, gid 989). The pool reads the node cookie through a read only mount of the node directory. Only the node's P2P port 28333 is public. The pool listens on `127.0.0.1:8334`, and Caddy proxies every path to it, so Caddy no longer serves static files.
+
+The old systemd units `scruple.service` and `scruple-pool.service` are stopped and disabled but not removed. `/etc/caddy/Caddyfile.systemd-era` is the previous Caddy config. A verified copy of both state directories from just before the switch is in the directory named by `/var/backups/scruple-latest` (`node/` and `pool/` inside).
+
+Day to day:
+
+```bash
+cd /opt/scrupool
+sudo docker-compose ps
+sudo docker-compose logs --tail 50 pool
+sudo docker-compose up -d
+```
+
+Update the pool image: build it, `docker save scrupool | gzip`, copy it over, `docker load`, then `sudo docker-compose up -d` in `/opt/scrupool`.
+
+### Rolling testnet back to systemd
+
+The old binaries stay in `/usr/local/bin`. Run this on the VM:
+
+```bash
+cd /opt/scrupool && sudo docker-compose down
+sudo cp /etc/caddy/Caddyfile.systemd-era /etc/caddy/Caddyfile
+sudo systemctl reload caddy
+sudo systemctl enable --now scruple scruple-pool
+systemctl is-active scruple scruple-pool
+```
+
+The state directories are shared, so the old services continue from the current ledger and chain. Only if the state is damaged, restore the backup first:
+
+```bash
+B=$(cat /var/backups/scruple-latest)
+sudo systemctl stop scruple scruple-pool
+sudo rm -rf /var/lib/scruple /var/lib/scruple-pool
+sudo cp -a $B/node /var/lib/scruple
+sudo cp -a $B/pool /var/lib/scruple-pool
+sudo systemctl start scruple scruple-pool
+```
+
+The restore throws away anything the containers recorded after the switch, such as shares and balances, so use it only as a last step.
+
+## Mainnet: systemd
+
+Mainnet runs three services under systemd as the `scruple` user:
 
 | Unit | What it runs |
 |---|---|
@@ -19,9 +72,9 @@ State lives in two directories owned by `scruple`:
 | `/var/lib/scruple` | node data and the node `.cookie` |
 | `/var/lib/scruple-pool` | `pool.redb`, `pool-wallet.json`, `pool-wallet.mnemonic` |
 
-On these servers Caddy serves the dashboard from `/var/www/scruple-pool` and proxies `/ws`, `/api/*` and `/healthz` to `127.0.0.1:8334`. Since the dashboard is now embedded in the binary, a server can proxy everything to the pool instead, as the compose setup does.
+On the mainnet server Caddy serves the dashboard from `/var/www/scruple-pool` and proxies `/ws`, `/api/*` and `/healthz` to `127.0.0.1:8334`. Since the dashboard is now embedded in the binary, a server can proxy everything to the pool instead, as the testnet setup does.
 
-Mainnet runs with a 1 percent fee to a fee address and the pool name `scruple.eu`. Testnet charges no fee. The pool unit is sandboxed with `ProtectSystem=strict`, can only write `/var/lib/scruple-pool`, and reads the node cookie from `/var/lib/scruple`.
+Mainnet runs with a 1 percent fee to a fee address and the pool name `scruple.eu`. The pool unit is sandboxed with `ProtectSystem=strict`, can only write `/var/lib/scruple-pool`, and reads the node cookie from `/var/lib/scruple`.
 
 ## Updating the binary in place
 
