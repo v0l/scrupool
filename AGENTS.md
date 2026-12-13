@@ -34,3 +34,5 @@ Cargo builds compile RandomX. Run them with a memory cap of several GB.
 ## Where things are
 
 See `docs/protocol.md` for the wire protocol and `docs/latency.md` for the latency benches (`tests/latency.rs`, ignored by default) and what they measured.
+
+The operator API lives in `src/admin/` (NIP-98 auth, read routes, audited write actions) and its UI in `web/admin/`. It is served only on `--admin-listen` and does not exist without `--admin-pubkeys`. See the Operator API section of `README.md`.

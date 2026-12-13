@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::{Extension, Query, State};
-use axum::http::{header, StatusCode};
+use axum::http::{header, StatusCode, Uri};
 use axum::middleware::from_fn_with_state;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::coordinator::{canonicalize_pool_address, now_unix_secs, NodeAndTemplatePulse, PoolCoordinator};
 use controls::{Actor, RestrictionKind, SettingsPatch};
-use crate::web::SiteInfo;
+use crate::web::{SiteInfo, WebAssets};
 use auth::{npub, require_admin, AdminAuth, AdminIdentity};
 
 const AUDIT_PAGE_DEFAULT: usize = 100;
@@ -52,9 +52,17 @@ pub fn admin_router(coord: Arc<PoolCoordinator>) -> Result<Router, String> {
         coord,
         auth: Arc::clone(&auth),
     };
-    Ok(Router::new()
+    let assets = Arc::new(WebAssets::new(state.coord.config.admin_web_dir.clone()));
+    if !assets.is_built() {
+        eprintln!(
+            "[pool] admin dashboard not built: no index.html in {}, serving the admin API only",
+            assets.root().display()
+        );
+    }
+    let api = Router::new()
         .route("/admin/api/v1/whoami", get(whoami))
         .route("/admin/api/v1/health", get(health))
+        .route("/admin/api/v1/overview", get(overview))
         .route("/admin/api/v1/audit", get(audit))
         .route("/admin/api/v1/audit.jsonl", get(audit_jsonl))
         .route("/admin/api/v1/miners", get(miners))
@@ -70,7 +78,38 @@ pub fn admin_router(coord: Arc<PoolCoordinator>) -> Result<Router, String> {
         .route("/admin/api/v1/miners/unrestrict", post(unrestrict_miner))
         .route("/admin/api/v1/settings", post(change_settings))
         .layer(from_fn_with_state(auth, require_admin))
-        .with_state(state))
+        .with_state(state);
+    Ok(api.fallback(get(serve_admin_page).with_state(assets)))
+}
+
+async fn serve_admin_page(State(assets): State<Arc<WebAssets>>, uri: Uri) -> Response {
+    let path = uri.path();
+    if path.starts_with("/admin/api/") {
+        return (StatusCode::NOT_FOUND, "not found\n").into_response();
+    }
+    let relative = path.trim_matches('/');
+    let relative = relative.strip_prefix("admin").map_or(relative, |r| r.trim_matches('/'));
+    let served = if relative.is_empty() { "index.html" } else { relative };
+    let (name, file) = match assets.get(served) {
+        Some(file) => (served, file),
+        None if served.rsplit('/').next().is_some_and(|last| last.contains('.')) => {
+            return (StatusCode::NOT_FOUND, "not found\n").into_response();
+        }
+        None => match assets.get("index.html") {
+            Some(file) => ("index.html", file),
+            None => return (StatusCode::NOT_FOUND, "admin dashboard not built\n").into_response(),
+        },
+    };
+    let cache = if name.starts_with("assets/") { "public, max-age=31536000, immutable" } else { "no-cache" };
+    (
+        [
+            (header::CONTENT_TYPE, crate::web::content_type(name)),
+            (header::CACHE_CONTROL, cache),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        file.to_vec(),
+    )
+        .into_response()
 }
 
 pub async fn serve_admin(
@@ -155,6 +194,23 @@ pub fn health_snapshot(state: &AdminState) -> HealthResponse {
 
 async fn health(State(state): State<AdminState>) -> impl IntoResponse {
     Json(health_snapshot(&state))
+}
+
+#[derive(Serialize)]
+struct Overview {
+    health: HealthResponse,
+    shares: read::SharesResponse,
+    payouts_paused: bool,
+    restrictions: usize,
+}
+
+async fn overview(State(state): State<AdminState>) -> impl IntoResponse {
+    Json(Overview {
+        health: health_snapshot(&state),
+        shares: read::shares_snapshot(&state.coord),
+        payouts_paused: state.coord.controls.payouts_paused(),
+        restrictions: state.coord.controls.restrictions().len(),
+    })
 }
 
 async fn miners(State(state): State<AdminState>) -> impl IntoResponse {

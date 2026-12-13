@@ -94,6 +94,7 @@ async fn end_to_end_pool_mining_maturity_and_fee_batch_payout() {
         expose_public_miners: false,
         admin_listen: None,
         admin_pubkeys: Vec::new(),
+        admin_web_dir: "web/dist-admin".into(),
         admin_window_secs: 60,
     };
 

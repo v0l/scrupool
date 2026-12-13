@@ -228,7 +228,7 @@ pub async fn serve_spa(
     uri: Uri,
 ) -> Response {
     let path = uri.path();
-    if path.starts_with("/api/") || path.starts_with("/ws") {
+    if path.starts_with("/api/") || path.starts_with("/ws") || path == "/admin" || path.starts_with("/admin/") {
         return (StatusCode::NOT_FOUND, "not found\n").into_response();
     }
     for candidate in candidate_paths(path) {

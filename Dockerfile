@@ -17,8 +17,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && useradd --system --home /data --uid 10001 pool && mkdir /data && chown pool /data
 COPY --from=server /src/target/release/scrupool /usr/local/bin/scrupool
 COPY --from=web /web/dist /app/web
+COPY --from=web /web/dist-admin /app/web-admin
 USER pool
-ENV SCRUPLE_POOL_LISTEN=0.0.0.0:8334 SCRUPLE_POOL_DATA_DIR=/data SCRUPLE_POOL_WEB_DIR=/app/web
+ENV SCRUPLE_POOL_LISTEN=0.0.0.0:8334 SCRUPLE_POOL_DATA_DIR=/data SCRUPLE_POOL_WEB_DIR=/app/web SCRUPLE_POOL_ADMIN_WEB_DIR=/app/web-admin
 VOLUME /data
 EXPOSE 8334
 HEALTHCHECK --interval=30s --timeout=3s --start-period=20s CMD curl -fsS http://127.0.0.1:8334/healthz || exit 1

@@ -127,6 +127,10 @@ pub struct PoolConfig {
     )]
     pub admin_pubkeys: Vec<String>,
 
+    /// Directory holding the built admin dashboard, served only on the admin listener
+    #[arg(long, env = "SCRUPLE_POOL_ADMIN_WEB_DIR", default_value = "web/dist-admin")]
+    pub admin_web_dir: PathBuf,
+
     /// Seconds an admin request signature stays valid either side of now (at most 60, the NIP-98 suggestion)
     #[arg(long, env = "SCRUPLE_POOL_ADMIN_WINDOW_SECS", default_value_t = 60)]
     pub admin_window_secs: u64,
@@ -141,6 +145,9 @@ impl PoolConfig {
         self.site_url = blank_to_none(self.site_url);
         if self.web_dir.to_string_lossy().trim().is_empty() {
             self.web_dir = PathBuf::from("web/dist");
+        }
+        if self.admin_web_dir.to_string_lossy().trim().is_empty() {
+            self.admin_web_dir = PathBuf::from("web/dist-admin");
         }
         self.wallet_passphrase = self.wallet_passphrase.filter(|v| !v.is_empty());
         self.rpc_cookie = self.rpc_cookie.filter(|p| !p.as_os_str().is_empty());

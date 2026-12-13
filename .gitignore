@@ -10,3 +10,4 @@ target/
 .env
 node_modules/
 web/dist/
+web/dist-admin/

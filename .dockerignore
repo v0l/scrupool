@@ -2,6 +2,7 @@ target
 .git
 web/node_modules
 web/dist
+web/dist-admin
 *data*
 *.redb
 *.mnemonic

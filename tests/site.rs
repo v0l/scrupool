@@ -177,6 +177,16 @@ async fn api_and_health_routes_still_win_over_the_spa() {
 }
 
 #[tokio::test]
+async fn admin_paths_are_never_served_on_the_public_port() {
+    let app = router(None);
+    for path in ["/admin", "/admin/", "/admin/api/v1/health", "/admin/index.html"] {
+        let (status, _, body) = get(&app, path, "scruple.eu").await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        assert!(!body.contains("<html"), "{path}");
+    }
+}
+
+#[tokio::test]
 async fn content_types_and_cache_rules_hold_for_every_fixture_file() {
     let app = router(None);
     let expected = [

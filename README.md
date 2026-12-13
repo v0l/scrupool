@@ -129,6 +129,8 @@ Write routes, all `POST` with a JSON body that must contain `"confirm": true`, a
 
 `GET /admin/api/v1/controls` shows the pause flag, the current settings, their bounds and the restrictions. There is no route that edits balances, exports the wallet or spends outside the settlement code.
 
+The operator page is `web/admin`, built by `bun run build` into `web/dist-admin` and served from `--admin-web-dir` on the admin listener only. It signs each request with a NIP-07 browser extension. With the compose file, set `ADMIN_PUBKEYS` in `.env` and the admin port is published on `127.0.0.1:${ADMIN_PORT:-8335}` only; put a proxy with TLS in front of it and set `SITE_URL` to the address the operator uses.
+
 Read routes, all `GET`: `/admin/api/v1/whoami`, `health` (node, template, process), `miners`, `shares` (rates, rejects by reason, verify queue and latency), `blocks`, `ledger` (balances owed, payouts, fees), `wallet` (spendable balance and solvency, read from the node), `audit` and `audit.jsonl`.
 
 ## Dashboard
