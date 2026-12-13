@@ -34,6 +34,14 @@ pub fn build_router(coord: Arc<PoolCoordinator>) -> Router {
     api_router(coord).merge(spa)
 }
 
+pub async fn serve(listener: tokio::net::TcpListener, coord: Arc<PoolCoordinator>) -> std::io::Result<()> {
+    axum::serve(
+        listener,
+        build_router(coord).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await
+}
+
 fn api_router(coord: Arc<PoolCoordinator>) -> Router {
     Router::new()
         .route("/healthz", get(healthz))

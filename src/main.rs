@@ -4,7 +4,7 @@ use std::sync::Arc;
 use clap::Parser;
 use scrupool::config::PoolConfig;
 use scrupool::coordinator::PoolCoordinator;
-use scrupool::http::build_router;
+use scrupool::http::serve;
 use scrupool::payouts::run_settlement_cycle;
 
 #[tokio::main]
@@ -16,12 +16,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let coord = PoolCoordinator::open(config.clone())?;
     eprintln!(
-        "[scrupool] listening on {} network={:?} rpc={} wallet_addr={} fee_bps={}",
+        "[scrupool] listening on {} network={:?} rpc={} wallet_addr={} fee_bps={} template_poll={:?}",
         listen_addr,
         config.network,
         config.node_rpc,
         coord.current_mining_address(),
-        config.fee_bps
+        config.fee_bps,
+        poll_interval
     );
 
     // Wait briefly or do best-effort initial template pull so workers get work immediately on start.
@@ -30,21 +31,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // Template & cookie poller loop.
-    {
-        let c = Arc::clone(&coord);
-        tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(poll_interval);
-            loop {
-                ticker.tick().await;
-                if let Err(e) = c.refresh_template(false).await {
-                    if e.contains("unauthorized") || e.contains("missing --rpc-cookie") {
-                        let _ = c.reload_cookie_fresh();
-                    }
-                    eprintln!("[scrupool] template poll: {e}");
-                }
-            }
-        });
-    }
+    tokio::spawn(Arc::clone(&coord).run_template_poller());
 
     // Maturity + PPLNS batch payout loop.
     {
@@ -60,13 +47,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    let router = build_router(coord);
     let listener = tokio::net::TcpListener::bind(listen_addr).await?;
-    axum::serve(
-        listener,
-        router.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .await?;
+    serve(listener, coord).await?;
 
     Ok(())
 }

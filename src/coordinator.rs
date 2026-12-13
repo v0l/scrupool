@@ -220,6 +220,18 @@ pub struct MinerLookupResponse {
     pub estimated_next_block_grains: u64,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct ShareStageTimes {
+    pub state_lock_wait: Duration,
+    pub verify_permit_wait: Duration,
+    pub engine_lock_wait: Duration,
+    pub randomx_hash: Duration,
+    pub ledger_commit: Duration,
+    pub until_block_submit: Option<Duration>,
+    pub block_submit_rpc: Duration,
+    pub total: Duration,
+}
+
 #[derive(Debug, Clone)]
 pub struct ShareSubmitOutcome {
     pub accepted: bool,
@@ -841,6 +853,19 @@ impl PoolCoordinator {
         self.inner.lock().unwrap().workers.get(worker_id).cloned()
     }
 
+    pub async fn run_template_poller(self: Arc<Self>) {
+        let mut ticker = tokio::time::interval(self.config.template_poll_interval());
+        loop {
+            ticker.tick().await;
+            if let Err(e) = self.refresh_template(false).await {
+                if e.contains("unauthorized") || e.contains("missing --rpc-cookie") {
+                    let _ = self.reload_cookie_fresh();
+                }
+                eprintln!("[scrupool] template poll: {e}");
+            }
+        }
+    }
+
     pub async fn refresh_template(&self, force: bool) -> Result<(), String> {
         let info_val = self.node_rpc_call("info", serde_json::json!({})).await?;
         let info: ChainInfo =
@@ -1051,11 +1076,43 @@ impl PoolCoordinator {
         nonce: u64,
         reported_hps: u64,
     ) -> ShareSubmitOutcome {
+        let mut times = ShareStageTimes::default();
+        self.submit_share_timed(worker_id, job_id, nonce, reported_hps, &mut times)
+            .await
+    }
+
+    pub async fn submit_share_timed(
+        &self,
+        worker_id: &str,
+        job_id: &str,
+        nonce: u64,
+        reported_hps: u64,
+        times: &mut ShareStageTimes,
+    ) -> ShareSubmitOutcome {
+        let started = Instant::now();
+        let outcome = self
+            .submit_share_stages(worker_id, job_id, nonce, reported_hps, started, times)
+            .await;
+        times.total = started.elapsed();
+        outcome
+    }
+
+    async fn submit_share_stages(
+        &self,
+        worker_id: &str,
+        job_id: &str,
+        nonce: u64,
+        reported_hps: u64,
+        started: Instant,
+        times: &mut ShareStageTimes,
+    ) -> ShareSubmitOutcome {
         let now_secs = now_unix_secs();
 
         // 1. Validate worker, nonce slice, and duplicate nonce against matching job.
         let (worker, header, seed, block_snapshot, is_superseded) = {
+            let lock_started = Instant::now();
             let mut guard = self.inner.lock().unwrap();
+            times.state_lock_wait = lock_started.elapsed();
             let Some(w) = guard.workers.get_mut(worker_id) else {
                 return ShareSubmitOutcome {
                     accepted: false,
@@ -1129,14 +1186,25 @@ impl PoolCoordinator {
         };
 
         // 2. Verify RandomX PoW hash in Light mode behind bounded semaphore.
+        let permit_started = Instant::now();
         let _permit = self.verify_sem.acquire().await.unwrap();
+        times.verify_permit_wait = permit_started.elapsed();
         let eng = Arc::clone(&self.rx_engine);
         let hdr_check = header.clone();
         let hash_res = tokio::task::spawn_blocking(move || {
+            let engine_started = Instant::now();
             let mut rx = eng.lock().unwrap();
-            rx.hash_header(seed, &hdr_check)
+            let engine_wait = engine_started.elapsed();
+            let hash_started = Instant::now();
+            let hash = rx.hash_header(seed, &hdr_check);
+            (hash, engine_wait, hash_started.elapsed())
         })
-        .await;
+        .await
+        .map(|(hash, engine_wait, hash_time)| {
+            times.engine_lock_wait = engine_wait;
+            times.randomx_hash = hash_time;
+            hash
+        });
         drop(_permit);
 
         let hash = match hash_res {
@@ -1242,7 +1310,10 @@ impl PoolCoordinator {
                 self.config.pplns_shares,
             )
         };
-        let acct = match record_share().or_else(|_| record_share()) {
+        let ledger_started = Instant::now();
+        let recorded = record_share().or_else(|_| record_share());
+        times.ledger_commit = ledger_started.elapsed();
+        let acct = match recorded {
             Ok(acct) => acct,
             Err(e) => {
                 eprintln!("[pool] failed to record accepted share for {}: {e}", worker.address);
@@ -1314,10 +1385,13 @@ impl PoolCoordinator {
             let expected_work = work_from_bits(header.target_bits)
                 .map(|u| u256_to_f64(&u).round().clamp(1.0, u64::MAX as f64) as u64)
                 .unwrap_or(0);
-            match self
+            times.until_block_submit = Some(started.elapsed());
+            let submit_started = Instant::now();
+            let submitted = self
                 .node_rpc_call("submit_block", serde_json::json!({ "block_hex": raw_hex }))
-                .await
-            {
+                .await;
+            times.block_submit_rpc = submit_started.elapsed();
+            match submitted {
                 Ok(resp) => {
                     let h_accepted = resp["height"].as_u64().unwrap_or(block_height);
                     let bhash = resp["hash"]
