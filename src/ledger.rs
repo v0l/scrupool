@@ -103,6 +103,53 @@ pub struct PoolBlockRecord {
     pub effort_pct: f64,
     #[serde(default)]
     pub fee_bps: Option<u16>,
+    #[serde(default)]
+    pub fee_address: Option<String>,
+    #[serde(default)]
+    pub unrecovered_grains: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Revocation {
+    pub address: String,
+    pub credited: u64,
+    pub recoverable: u64,
+}
+
+impl Revocation {
+    pub fn unrecoverable(&self) -> u64 {
+        self.credited - self.recoverable
+    }
+}
+
+pub fn block_credits(blk: &PoolBlockRecord, fee_grains: u64, fee_address: Option<&str>) -> BTreeMap<String, u64> {
+    let distributable = blk.reward_grains.saturating_sub(fee_grains);
+    let mut credits = pplns_split(distributable, &blk.pplns_weights);
+    if let Some(faddr) = fee_address {
+        if fee_grains > 0 {
+            *credits.entry(faddr.to_owned()).or_insert(0) += fee_grains;
+        }
+    }
+    credits
+}
+
+pub fn revocation_plan(
+    blk: &PoolBlockRecord,
+    fallback_fee_address: Option<&str>,
+    pending_of: impl Fn(&str) -> u64,
+) -> Vec<Revocation> {
+    let fee_address = blk.fee_address.as_deref().or(fallback_fee_address);
+    block_credits(blk, blk.fee_grains, fee_address)
+        .into_iter()
+        .map(|(address, credited)| {
+            let recoverable = credited.min(pending_of(&address));
+            Revocation {
+                address,
+                credited,
+                recoverable,
+            }
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -468,6 +515,14 @@ pub struct PoolLedger {
 }
 
 impl PoolLedger {
+    pub fn open_existing(path: &Path) -> Result<Self, LedgerError> {
+        let db = Database::open(path)?;
+        Ok(Self {
+            db: Arc::new(db),
+            write_lock: Arc::new(Mutex::new(())),
+        })
+    }
+
     pub fn open(path: &Path) -> Result<Self, LedgerError> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| LedgerError::Db(e.to_string()))?;
@@ -688,6 +743,8 @@ impl PoolLedger {
                 expected_work,
                 effort_pct,
                 fee_bps: Some(fee_bps),
+                fee_address: None,
+                unrecovered_grains: 0,
             };
             let bbytes = serde_json::to_vec(&rec)?;
             blocks.insert((height, hash_hex), bbytes.as_slice())?;
@@ -909,6 +966,62 @@ impl PoolLedger {
         Ok(())
     }
 
+    pub fn revoke_settled_block(
+        &self,
+        height: u64,
+        hash_hex: &str,
+        fallback_fee_address: Option<&str>,
+    ) -> Result<u64, LedgerError> {
+        let _guard = self.write_lock.lock().unwrap();
+        let tx = self.db.begin_write()?;
+        let mut unrecovered = 0u64;
+        {
+            let mut blocks = tx.open_table(BLOCKS_TABLE)?;
+            let mut miners = tx.open_table(MINERS_TABLE)?;
+            let blk_opt: Option<PoolBlockRecord> = blocks
+                .get((height, hash_hex))?
+                .map(|raw| serde_json::from_slice(raw.value()))
+                .transpose()?;
+            let Some(mut blk) = blk_opt else {
+                return Ok(0);
+            };
+            if blk.status != BlockStatus::Confirmed || !blk.settled {
+                return Ok(0);
+            }
+            let mut accounts: BTreeMap<String, MinerAccount> = BTreeMap::new();
+            let fee_address = blk.fee_address.as_deref().or(fallback_fee_address);
+            for addr in block_credits(&blk, blk.fee_grains, fee_address).keys() {
+                if let Some(v) = miners.get(addr.as_str())? {
+                    accounts.insert(addr.clone(), serde_json::from_slice(v.value())?);
+                }
+            }
+            let plan = revocation_plan(&blk, fallback_fee_address, |a| {
+                accounts.get(a).map(|m| m.pending_grains).unwrap_or(0)
+            });
+            for r in plan {
+                unrecovered = unrecovered.saturating_add(r.unrecoverable());
+                if let Some(mut acct) = accounts.remove(&r.address) {
+                    acct.pending_grains -= r.recoverable;
+                    let mbytes = serde_json::to_vec(&acct)?;
+                    miners.insert(r.address.as_str(), mbytes.as_slice())?;
+                }
+            }
+            blk.status = BlockStatus::Orphaned;
+            blk.unrecovered_grains = unrecovered;
+            let bbytes = serde_json::to_vec(&blk)?;
+            blocks.insert((height, hash_hex), bbytes.as_slice())?;
+        }
+        tx.commit()?;
+        Ok(unrecovered)
+    }
+
+    pub fn unrecovered_grains(&self) -> Result<u64, LedgerError> {
+        Ok(self
+            .list_blocks()?
+            .iter()
+            .fold(0u64, |a, b| a.saturating_add(b.unrecovered_grains)))
+    }
+
     /// Confirm a matured pool block and credit fee + proportional PPLNS rewards to miner balances.
     pub fn settle_confirmed_block(
         &self,
@@ -934,21 +1047,12 @@ impl PoolLedger {
             }
 
             let eff_fee_bps = u64::from(blk.fee_bps.unwrap_or(fallback_fee_bps).min(5_000));
-            let mut fee_grains = if fee_address.is_some() && eff_fee_bps > 0 {
+            let fee_grains = if fee_address.is_some() && eff_fee_bps > 0 {
                 blk.reward_grains.saturating_mul(eff_fee_bps) / 10_000
             } else {
                 0
             };
-            let distributable = blk.reward_grains.saturating_sub(fee_grains);
-            let mut credits = pplns_split(distributable, &blk.pplns_weights);
-
-            if let Some(faddr) = fee_address {
-                if fee_grains > 0 {
-                    *credits.entry(faddr.to_owned()).or_insert(0) += fee_grains;
-                }
-            } else {
-                fee_grains = 0;
-            }
+            let credits = block_credits(&blk, fee_grains, fee_address);
 
             for (addr, add_grains) in credits {
                 let mut acct = match miners.get(addr.as_str())? {
@@ -964,6 +1068,7 @@ impl PoolLedger {
             }
 
             blk.fee_grains = fee_grains;
+            blk.fee_address = fee_address.map(str::to_owned);
             blk.status = BlockStatus::Confirmed;
             blk.settled = true;
             let bbytes = serde_json::to_vec(&blk)?;
@@ -1653,6 +1758,31 @@ mod tests {
             .unwrap();
         let blk = &l.list_blocks().unwrap()[0];
         assert_eq!(blk.pplns_weights.get("a"), Some(&20));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn revoking_a_settled_block_takes_back_unpaid_credit_and_reports_the_paid_part() {
+        let (l, dir) = open_ledger("revoke");
+        share(&l, "a", 1);
+        share(&l, "b", 1);
+        found(&l, 5, "h5", 20_000_000, 0, 0);
+        l.settle_confirmed_block(5, "h5", 0, None).unwrap();
+        l.prepare_payout(&payout_for(&l, "tx1", &[("a", 10_000_000, 9_990_000)]))
+            .unwrap();
+        l.complete_payout("tx1", 9).unwrap();
+
+        let unrecovered = l.revoke_settled_block(5, "h5", None).unwrap();
+
+        assert_eq!(unrecovered, 10_000_000);
+        assert_eq!(pending(&l, "a"), 0);
+        assert_eq!(pending(&l, "b"), 0);
+        let blk = &l.list_blocks().unwrap()[0];
+        assert_eq!(blk.status, BlockStatus::Orphaned);
+        assert_eq!(blk.unrecovered_grains, 10_000_000);
+        assert_eq!(l.unrecovered_grains().unwrap(), 10_000_000);
+        assert_eq!(l.revoke_settled_block(5, "h5", None).unwrap(), 0);
+        assert_eq!(l.unrecovered_grains().unwrap(), 10_000_000);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

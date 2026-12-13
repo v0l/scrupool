@@ -132,11 +132,13 @@ Miner addresses are not shown publicly. The leaderboard identifies a miner by th
 
 Back up the mnemonic. It restores the wallet, and nothing else can pay out the balances recorded in the ledger.
 
+To check a ledger against a node without changing it, run `scrupool ledger verify --ledger <pool.redb copy> --node-rpc <host:port> --rpc-cookie <cookie or node data dir> [--fee-address <address>]`. It prints every recorded block with its hash, the node's hash at that height, and the grains credited, still unpaid and already paid for blocks that are not on the node's chain.
+
 ## How payouts work
 
 1. Every accepted share is stored with its difficulty. A worker's difficulty is retargeted so shares arrive about every `--target-share-secs`.
 2. When a share meets the full network target, the pool submits the block to the node and records it. At that moment it fixes the payout weights: the most recent shares, newest first, until their difficulty adds up to `--pplns-window-factor` times the block's expected work or until `--pplns-shares` shares are used. Weights are summed per address. Who found the block does not matter, unless no shares exist yet, in which case the finder gets it all.
-3. The block stays immature until it has the network's coinbase maturity (24 blocks on mainnet, 6 on testnet). Each payout check compares the stored hash with the node's chain. A match settles the block, a mismatch marks it orphaned and credits nothing.
+3. The block stays immature until it has the network's coinbase maturity (24 blocks on mainnet, 6 on testnet). Each payout check compares the stored hash with the node's chain. A match settles the block, a mismatch marks it orphaned and credits nothing. A settled block keeps being compared for 288 more blocks after maturity, the node's own minimum reorg depth (`MIN_PRUNE_KEEP`). If it has left the chain, it is orphaned, the credit still pending is taken back, and the part already paid out is recorded on the block as `unrecovered_grains`, since a payout cannot be clawed back.
 4. Settling takes the fee (`--fee-bps` of the reward, only if a fee address is set) and credits it to the fee address. The rest is split by weight and added to each miner's pending balance. Integer rounding leaves a few grains, which go to the miner with the largest weight.
 5. Miners whose pending balance is at least `--min-payout-grains` are paid in batches of up to 64 recipients, from the pool wallet's mature outputs. The on chain transaction fee is taken from the paid miners in proportion to their balances, and no miner pays more than one twentieth of their balance. A payout is written to the ledger before it is broadcast, and unfinished ones are reconciled at the next check, so a crash cannot pay twice or lose a balance.
 

@@ -91,6 +91,7 @@ impl Harness {
             rpc_cookie: Some(node_dir.join(".cookie")),
             pool_name: "settlement".into(),
             site_url: None,
+            web_dir: "web/dist".into(),
             fee_bps,
             fee_address,
             fee_address_file: None,
@@ -438,5 +439,117 @@ async fn rejected_unbroadcast_payout_is_refunded_and_not_lost() {
     assert_eq!(m.paid_grains, 0);
     assert!(h.coord.ledger.list_pending_payouts().unwrap().is_empty());
     assert!(h.coord.ledger.list_payouts(10).unwrap().is_empty());
+    h.finish();
+}
+
+fn replace_chain_with_heavier_fork(h: &Harness, fork_blocks: usize) -> Vec<String> {
+    let mut fork = ChainState::new_in_memory(NetworkParams::for_network(Network::Devnet));
+    let mut pow = RandomXEngine::new();
+    let (_, other_hash) = devnet_address();
+    let mut hashes = Vec::new();
+    let mut blocks = Vec::new();
+    for _ in 0..fork_blocks {
+        let (block, _, _) = fork.mine_one_block(other_hash, &mut pow).unwrap();
+        hashes.push(hex::encode(block.header.block_hash()));
+        blocks.push(block);
+    }
+    let mut chain = h.ctx.chain.lock().unwrap();
+    for block in blocks {
+        chain.add_block(block, &mut pow).unwrap();
+    }
+    hashes
+}
+
+#[tokio::test]
+async fn confirmed_block_replaced_after_settlement_is_revoked_and_unpaid_credit_removed() {
+    let (a_addr, _) = devnet_address();
+    let mut h = Harness::new("revoke_unpaid", None, 0);
+    h.mine_to_pool(4);
+    let (height, hash) = h.mined[0].clone();
+    credit_shares(&h, &[(a_addr.as_str(), 1_000)]);
+    h.coord
+        .ledger
+        .record_found_block(
+            height, &hash, 5_000_000, &a_addr, "rig", 2000, 1000, 0, 1, 1, 0,
+        )
+        .unwrap();
+    run_settlement_cycle(&h.coord).await.unwrap();
+    let blk = &h.coord.ledger.list_blocks().unwrap()[0];
+    assert_eq!(blk.status, BlockStatus::Confirmed);
+    assert_eq!(
+        h.coord.ledger.get_miner(&a_addr).unwrap().unwrap().pending_grains,
+        5_000_000
+    );
+
+    let fork = replace_chain_with_heavier_fork(&h, 8);
+    assert_ne!(fork[0], hash);
+    run_settlement_cycle(&h.coord).await.unwrap();
+
+    let blk = &h.coord.ledger.list_blocks().unwrap()[0];
+    assert_eq!(blk.status, BlockStatus::Orphaned);
+    assert_eq!(blk.unrecovered_grains, 0);
+    let m = h.coord.ledger.get_miner(&a_addr).unwrap().unwrap();
+    assert_eq!(m.pending_grains, 0);
+    assert!(h.coord.ledger.list_payouts(10).unwrap().is_empty());
+    run_settlement_cycle(&h.coord).await.unwrap();
+    assert_eq!(h.coord.ledger.unrecovered_grains().unwrap(), 0);
+    h.finish();
+}
+
+#[tokio::test]
+async fn confirmed_block_replaced_after_payout_is_reported_as_unrecovered_debt() {
+    let (a_addr, a_hash) = devnet_address();
+    let mut h = Harness::new("revoke_paid", None, 0);
+    h.mine_to_pool(4);
+    let p = seeded_pending_payout(&h, &a_addr, a_hash, true).await;
+    reconcile_pending_payouts(&h.coord).await.unwrap();
+    let paid = p.debits_and_payouts[0].2;
+    assert_eq!(
+        h.coord.ledger.get_miner(&a_addr).unwrap().unwrap().paid_grains,
+        paid
+    );
+
+    replace_chain_with_heavier_fork(&h, 8);
+    run_settlement_cycle(&h.coord).await.unwrap();
+
+    let blk = &h.coord.ledger.list_blocks().unwrap()[0];
+    assert_eq!(blk.status, BlockStatus::Orphaned);
+    assert_eq!(blk.unrecovered_grains, BLOCK_REWARD);
+    assert_eq!(h.coord.ledger.unrecovered_grains().unwrap(), BLOCK_REWARD);
+    assert_eq!(
+        h.coord.ledger.get_miner(&a_addr).unwrap().unwrap().pending_grains,
+        0
+    );
+    h.finish();
+}
+
+#[tokio::test]
+async fn immature_block_replaced_before_maturity_is_orphaned_and_never_credited() {
+    let (a_addr, _) = devnet_address();
+    let mut h = Harness::new("replace_immature", None, 0);
+    h.mine_to_pool(1);
+    let (height, hash) = h.mined[0].clone();
+    credit_shares(&h, &[(a_addr.as_str(), 1_000)]);
+    h.coord
+        .ledger
+        .record_found_block(
+            height, &hash, BLOCK_REWARD, &a_addr, "rig", 2000, 1000, 0, 1, 1, 0,
+        )
+        .unwrap();
+    run_settlement_cycle(&h.coord).await.unwrap();
+    assert_eq!(
+        h.coord.ledger.list_blocks().unwrap()[0].status,
+        BlockStatus::Immature
+    );
+
+    replace_chain_with_heavier_fork(&h, 4);
+    run_settlement_cycle(&h.coord).await.unwrap();
+
+    let blk = &h.coord.ledger.list_blocks().unwrap()[0];
+    assert_eq!(blk.status, BlockStatus::Orphaned);
+    assert_eq!(
+        h.coord.ledger.get_miner(&a_addr).unwrap().unwrap().pending_grains,
+        0
+    );
     h.finish();
 }

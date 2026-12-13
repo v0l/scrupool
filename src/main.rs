@@ -4,11 +4,21 @@ use std::sync::Arc;
 use clap::Parser;
 use scrupool::config::PoolConfig;
 use scrupool::coordinator::PoolCoordinator;
+use scrupool::ledger_check::{self, VerifyArgs};
 use scrupool::http::serve;
 use scrupool::payouts::run_settlement_cycle;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let raw_args: Vec<String> = std::env::args().collect();
+    if raw_args.get(1).map(String::as_str) == Some("ledger")
+        && raw_args.get(2).map(String::as_str) == Some("verify")
+    {
+        let args = VerifyArgs::parse_from(raw_args.iter().skip(2));
+        let report = tokio::task::spawn_blocking(move || ledger_check::run(args)).await??;
+        print!("{report}");
+        return Ok(());
+    }
     let config = PoolConfig::parse();
     let listen_addr: SocketAddr = config.listen.parse()?;
     let poll_interval = config.template_poll_interval();
