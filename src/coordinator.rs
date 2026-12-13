@@ -21,6 +21,7 @@ use scruple::wallet::Wallet;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
+use crate::admin::metrics::PoolMetrics;
 use crate::verify::{mem_available_bytes, verifier_count, VerifierPool};
 use crate::config::PoolConfig;
 use crate::ledger::{
@@ -260,12 +261,25 @@ pub struct PoolCoordinator {
     pub in_flight_outpoints: Arc<Mutex<HashSet<OutPoint>>>,
     pub job_feed: watch::Sender<PublishedJob>,
     pub started_at_unix: u64,
+    pub metrics: PoolMetrics,
     rpc_cookie_cache: Mutex<Option<String>>,
     sparkline_cache: Mutex<Option<(u64, HashMap<String, MinerSeries>)>>,
     inner: Mutex<CoordinatorInner>,
     verifiers: VerifierPool,
     next_slot: AtomicU64,
     next_job_seq: AtomicU64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WorkerRow {
+    pub worker_id: String,
+    pub address: String,
+    pub worker_name: String,
+    pub agent: String,
+    pub reported_hps: u64,
+    pub share_difficulty: u64,
+    pub connected_secs: u64,
+    pub last_share_age_secs: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -695,6 +709,7 @@ impl PoolCoordinator {
             in_flight_outpoints: Arc::new(Mutex::new(HashSet::new())),
             job_feed,
             started_at_unix: now_unix_secs(),
+            metrics: PoolMetrics::default(),
             rpc_cookie_cache: Mutex::new(None),
             sparkline_cache: Mutex::new(None),
             inner: Mutex::new(CoordinatorInner {
@@ -859,6 +874,7 @@ impl PoolCoordinator {
             .unwrap()
             .workers
             .insert(worker_id, w.clone());
+        self.metrics.record_worker_registered();
         w
     }
 
@@ -901,6 +917,36 @@ impl PoolCoordinator {
             }
             Err(e) => guard.network.last_poll_error = Some(e.chars().take(200).collect()),
         }
+    }
+
+    pub fn worker_rows(&self) -> Vec<WorkerRow> {
+        let guard = self.inner.lock().unwrap();
+        let mut rows: Vec<WorkerRow> = guard
+            .workers
+            .values()
+            .map(|w| WorkerRow {
+                worker_id: w.worker_id.clone(),
+                address: w.address.clone(),
+                worker_name: w.worker_name.clone(),
+                agent: w.agent.clone(),
+                reported_hps: w.reported_hps,
+                share_difficulty: w.share_difficulty,
+                connected_secs: w.connected_at.elapsed().as_secs(),
+                last_share_age_secs: w.last_share_at.elapsed().as_secs(),
+            })
+            .collect();
+        rows.sort_by(|a, b| a.address.cmp(&b.address).then(a.worker_name.cmp(&b.worker_name)));
+        rows
+    }
+
+    pub fn accepted_shares_since(&self, since_secs: u64) -> u64 {
+        self.inner
+            .lock()
+            .unwrap()
+            .recent_shares
+            .iter()
+            .filter(|(ts, _)| *ts >= since_secs)
+            .count() as u64
     }
 
     pub fn node_and_template_pulse(&self) -> NodeAndTemplatePulse {
@@ -1189,6 +1235,15 @@ impl PoolCoordinator {
             .submit_share_stages(worker_id, job_id, nonce, reported_hps, started, times)
             .await;
         times.total = started.elapsed();
+        if outcome.accepted {
+            self.metrics.record_accepted();
+        } else {
+            self.metrics.record_rejected(outcome.reason.as_deref());
+        }
+        if !times.randomx_hash.is_zero() {
+            self.metrics
+                .record_verify_latency(times.verify_permit_wait + times.randomx_hash);
+        }
         outcome
     }
 

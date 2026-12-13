@@ -103,7 +103,7 @@ For a shell, `scrupool admin-token --nsec-file <path or -> GET <url> [body]` pri
 curl -H "$(scrupool admin-token --nsec-file ~/.nsec GET https://pool.example/admin/api/v1/health)" https://pool.example/admin/api/v1/health
 ```
 
-Routes: `/admin/api/v1/whoami`, `/admin/api/v1/health`, `/admin/api/v1/audit` and `/admin/api/v1/audit.jsonl`.
+Read routes, all `GET`: `/admin/api/v1/whoami`, `health` (node, template, process), `miners`, `shares` (rates, rejects by reason, verify queue and latency), `blocks`, `ledger` (balances owed, payouts, fees), `wallet` (spendable balance and solvency, read from the node), `audit` and `audit.jsonl`.
 
 ## Dashboard
 

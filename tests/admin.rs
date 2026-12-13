@@ -78,7 +78,7 @@ fn admin_a() -> Vec<String> {
 #[tokio::test]
 async fn empty_allow_list_means_the_admin_routes_do_not_exist() {
     let (app, _) = app(&[]);
-    for path in ["/admin/api/v1/health", "/admin/api/v1/whoami", "/admin/api/v1/audit", "/admin/api/v1/audit.jsonl"] {
+    for path in ["/admin/api/v1/health", "/admin/api/v1/whoami", "/admin/api/v1/audit", "/admin/api/v1/audit.jsonl", "/admin/api/v1/miners", "/admin/api/v1/shares", "/admin/api/v1/blocks", "/admin/api/v1/ledger", "/admin/api/v1/wallet"] {
         let signed = header_for(&secret(SECRET_A), "GET", path, None);
         assert_eq!(call(&app, "GET", path, Some(&signed), "").await.0, StatusCode::NOT_FOUND);
         assert_eq!(call(&app, "GET", path, None, "").await.0, StatusCode::NOT_FOUND);
@@ -235,7 +235,7 @@ async fn hostile_input_never_panics_or_succeeds() {
     let (app, _) = app(&admin_a());
     let huge = format!("Nostr {}", "A".repeat(20_000));
     let nul = "Nostr    \t ".to_owned();
-    for path in ["/admin/api/v1/health", "/admin/api/v1/whoami", "/admin/api/v1/audit?limit=999999999999999999999&before=-1", "/admin/api/v1/audit.jsonl"] {
+    for path in ["/admin/api/v1/health", "/admin/api/v1/whoami", "/admin/api/v1/miners", "/admin/api/v1/shares", "/admin/api/v1/blocks", "/admin/api/v1/ledger", "/admin/api/v1/wallet", "/admin/api/v1/audit?limit=999999999999999999999&before=-1", "/admin/api/v1/audit.jsonl"] {
         for header in [huge.as_str(), nul.as_str(), "Nostr eyJpZCI6MX0=", ""] {
             let (status, _) = call(&app, "GET", path, Some(header), "").await;
             assert!(status.is_client_error(), "{path} {status}");
@@ -244,6 +244,65 @@ async fn hostile_input_never_panics_or_succeeds() {
         let (status, _) = call(&app, "GET", path, None, &big_body).await;
         assert!(status.is_client_error());
     }
+}
+
+#[tokio::test]
+async fn read_side_snapshots_match_a_ledger_fixture() {
+    let (app, coord) = app(&admin_a());
+    let ledger = &coord.ledger;
+    ledger.record_accepted_share("addr_a", "rig", "t", 3, 3, 10, 1000, 100).unwrap();
+    ledger.record_accepted_share("addr_b", "rig", "t", 1, 1, 10, 1001, 100).unwrap();
+    ledger.record_rejected_share("addr_b", "rig", 1002).unwrap();
+    ledger.record_found_block(10, "hh10", 1_000_000, "addr_a", "rig", 1003, 100, 0, 4, 4, 0).unwrap();
+    ledger.record_found_block(11, "hh11", 500_000, "addr_b", "rig", 1004, 100, 0, 1, 1, 0).unwrap();
+    ledger.settle_confirmed_block(10, "hh10", 0, None).unwrap();
+    coord.metrics.record_accepted();
+    coord.metrics.record_rejected(Some("duplicate share"));
+
+    let get = |path: &'static str| {
+        let app = app.clone();
+        async move {
+            let signed = header_for(&secret(SECRET_A), "GET", path, None);
+            let (status, body) = call(&app, "GET", path, Some(&signed), "").await;
+            assert_eq!(status, StatusCode::OK, "{path} {body}");
+            serde_json::from_str::<serde_json::Value>(&body).unwrap()
+        }
+    };
+
+    let l = get("/admin/api/v1/ledger").await;
+    assert_eq!(l["owed_grains"], 1_000_000);
+    assert_eq!(l["accounts_owed"], 2);
+    assert_eq!(l["immature_reward_grains"], 500_000);
+    assert_eq!(l["payouts_total"], 0);
+    assert_eq!(l["in_flight_payouts"], 0);
+    assert_eq!(l["owed_payable_grains"].as_u64().unwrap() + l["owed_below_minimum_grains"].as_u64().unwrap(), 1_000_000);
+
+    let b = get("/admin/api/v1/blocks").await;
+    assert_eq!(b["found"], 2);
+    assert_eq!(b["confirmed"], 1);
+    assert_eq!(b["immature"], 1);
+    assert_eq!(b["orphaned"], 0);
+
+    let m = get("/admin/api/v1/miners").await;
+    assert_eq!(m["accounts_total"], 2);
+    assert_eq!(m["connected_workers"], 0);
+    assert_eq!(m["top_accounts"][0]["address"], "addr_a");
+
+    let s = get("/admin/api/v1/shares").await;
+    assert_eq!(s["metrics"]["accepted"], 1);
+    assert_eq!(s["metrics"]["rejected"], 1);
+    let duplicates = s["metrics"]["rejects_by_reason"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["reason"] == "duplicate")
+        .unwrap();
+    assert_eq!(duplicates["count"], 1);
+
+    let w = get("/admin/api/v1/wallet").await;
+    assert_eq!(w["owed_grains"], 1_000_000);
+    assert!(w["spendable_grains"].is_null());
+    assert!(w["error"].is_string());
 }
 
 #[tokio::test]

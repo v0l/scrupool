@@ -1,4 +1,6 @@
 pub mod auth;
+pub mod metrics;
+pub mod read;
 pub mod token;
 
 use std::net::SocketAddr;
@@ -52,6 +54,11 @@ pub fn admin_router(coord: Arc<PoolCoordinator>) -> Result<Router, String> {
         .route("/admin/api/v1/health", get(health))
         .route("/admin/api/v1/audit", get(audit))
         .route("/admin/api/v1/audit.jsonl", get(audit_jsonl))
+        .route("/admin/api/v1/miners", get(miners))
+        .route("/admin/api/v1/shares", get(shares))
+        .route("/admin/api/v1/blocks", get(blocks))
+        .route("/admin/api/v1/ledger", get(ledger_state))
+        .route("/admin/api/v1/wallet", get(wallet))
         .layer(from_fn_with_state(auth, require_admin))
         .with_state(state))
 }
@@ -138,6 +145,40 @@ pub fn health_snapshot(state: &AdminState) -> HealthResponse {
 
 async fn health(State(state): State<AdminState>) -> impl IntoResponse {
     Json(health_snapshot(&state))
+}
+
+async fn miners(State(state): State<AdminState>) -> impl IntoResponse {
+    match read::miners_snapshot(&state.coord) {
+        Ok(v) => Json(v).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+async fn shares(State(state): State<AdminState>) -> impl IntoResponse {
+    Json(read::shares_snapshot(&state.coord))
+}
+
+async fn blocks(State(state): State<AdminState>) -> impl IntoResponse {
+    match read::blocks_snapshot(&state.coord.ledger) {
+        Ok(v) => Json(v).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+async fn ledger_state(State(state): State<AdminState>) -> impl IntoResponse {
+    let coord = &state.coord;
+    match read::ledger_snapshot(&coord.ledger, &coord.config, coord.active_fee_address()) {
+        Ok(v) => Json(v).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+async fn wallet(State(state): State<AdminState>) -> impl IntoResponse {
+    let owed = match state.coord.ledger.list_miners() {
+        Ok(m) => m.iter().map(|a| a.pending_grains).sum(),
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    Json(read::wallet_snapshot(&state.coord, owed).await).into_response()
 }
 
 #[derive(Deserialize)]

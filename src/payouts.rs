@@ -51,7 +51,7 @@ pub fn allocate_fee(fee: u64, pendings: &[u64]) -> Vec<u64> {
     shares
 }
 
-async fn wallet_address_hashes(coord: &Arc<PoolCoordinator>) -> Vec<String> {
+pub async fn wallet_address_hashes(coord: &Arc<PoolCoordinator>) -> Vec<String> {
     let guard = coord.pool_wallet.lock().unwrap();
     guard
         .wallet
@@ -61,7 +61,7 @@ async fn wallet_address_hashes(coord: &Arc<PoolCoordinator>) -> Vec<String> {
         .collect()
 }
 
-async fn fetch_spendable(
+pub async fn fetch_spendable(
     coord: &Arc<PoolCoordinator>,
     addr_hashes_hex: &[String],
 ) -> Result<Vec<SpendableUtxo>, String> {
