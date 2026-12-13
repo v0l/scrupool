@@ -1,75 +1,159 @@
 # scrupool
-Headless pure-Rust PPLNS mining pool coordinator for [Scruple (`XSL` / `℈`)](https://scruple.money), implementing the open `scruple-pool-v1` JSON-over-WebSocket protocol.
 
-Any Scruple operator can run this standalone service alongside a local `scruple node` to host a public or private mining pool with zero web-framework lock-in.
+A PPLNS mining pool for [Scruple](https://scruple.money) (XSL). One Rust binary runs the pool, the miner WebSocket endpoint, the public JSON API and the dashboard website.
 
-## Features
+The miner wire protocol is still called `scruple-pool-v1`. That name is kept on purpose so existing miners keep working.
 
-- **Zero duplicate work:** Every connected worker receives a disjoint 40-bit nonce slice (`slot << 40`) on each `get_block_template` job.
-- **Light-mode RandomX verification (~256 MB RAM):** Shares are verified out-of-band before credit, and full-target solutions immediately call `submit_block` on your node.
-- **PPLNS & automatic batch payouts:** Once a block hits coinbase maturity (`24` blocks on Mainnet), rewards distribute pro-rata across recent shares minus optional `--fee-bps` (e.g. for an operator or community Grain Faucet), paying out automatically in multi-output SQIsign transactions.
-- **Private-by-default public REST endpoints + Stratum-lite WebSocket (`ws://` / `wss://`):**
-  - `GET /ws` and `GET /ws/pool` — `scruple-pool-v1` WebSocket endpoint
-  - `GET /api/v1/stats` — pool + network telemetry, a `leaderboard` (every active miner as a stable 8 character hash of its payout address, with blocks, live hashrate and best share), and 24h `hashrate_history` (miner addresses, worker names, and pending balances are omitted unless opted in with `--expose-public-miners`)
-  - `GET /api/v1/blocks`, `/api/v1/payouts` — block maturity/effort and payout batch summaries (`finder_address` and `recipients` redacted by default)
-  - `GET /api/v1/miner/<address>` — full-address capability lookup returning that miner's own active workers, share stats, pending/paid balance, and estimated next-block PPLNS share
-  - `GET /api/v1/miner/<address>/history`, `/earnings` — that miner's hashrate series, payouts and the per block split behind each credit
-  - `GET /healthz`
-- **Built in dashboard:** the Preact site in `web/` is embedded in the binary and served on the same port (`/`, `/connect`, `/miner/<address>`), with `robots.txt` and `sitemap.xml`. Canonical and Open Graph URLs come from `--site-url` (or the request host).
-- **Pool tag:** `--pool-tag` adds a 1 grain output carrying the tag text to each block's coinbase.
-
-This is a standalone project with no upstream.
-
-## Building
-
-```bash
-cd web && bun install --frozen-lockfile && bun run build && cd ..
-cargo build --release
-```
-
-`cargo build` embeds `web/dist`. Without a built dashboard it embeds a placeholder page, so `cargo test` works on a fresh clone.
-
-## Docker
-
-```bash
-docker build -t scrupool .
-docker compose up -d
-```
-
-The image holds one binary with the dashboard inside. State lives in the `/data` volume. Edit `compose.yaml` for the node address, cookie path, pool name, site URL and tag.
-
-## Dashboard development
-
-```bash
-cd web && bun install && POOL_URL=https://scruple.eu bun run dev
-```
-
-*(Depends on `scruple` implementing `scruple-pool-v1` and is compatible with `scruple mine --pool` and `scruple-gui`.)*
-
-## Running with `scruple node`
-
-```bash
-# 1. Start a local Scruple node (cookie auth enabled automatically)
-scruple node --network mainnet --data-dir ./node-data --prune 2000
-
-# 2. Start scrupool
-scrupool \
-  --network mainnet \
-  --listen 0.0.0.0:8334 \
-  --data-dir ./pool-data \
-  --node-rpc 127.0.0.1:18332 \
-  --rpc-cookie ./node-data/.cookie \
-  --pool-name "Community Scruple Pool" \
-  --fee-bps 100 \
-  --fee-address xsl1...
-```
-
-## Connecting Miners
-
-CLI:
+## Connecting a miner
 
 ```bash
 scruple mine --pool wss://your-pool.example/ws --to xsl1... --threads 8 --full-mem
 ```
 
-GUI (`scruple-gui`): switch the Overview Miner toggle to **Pool Mining**, click **+ Add Pool**, and paste your `wss://.../ws` endpoint.
+The payout address is the login. There are no accounts or passwords. In the Scruple GUI, switch the miner toggle to Pool Mining, choose Add Pool and paste the endpoint. Use `ws://` only for a pool on a trusted network.
+
+## Running
+
+The pool needs a Scruple node with its RPC reachable and its `.cookie` file readable.
+
+```bash
+cd web && bun install --frozen-lockfile && bun run build && cd ..
+cargo build --release
+
+scruple node --network mainnet --data-dir ./node-data --txindex
+target/release/scrupool \
+  --network mainnet \
+  --data-dir ./pool-data \
+  --node-rpc 127.0.0.1:18332 \
+  --rpc-cookie ./node-data/.cookie \
+  --pool-name "My Pool" \
+  --site-url https://pool.example
+```
+
+The pool looks up its own payout transactions with the node's `get_tx` call, which needs the node to run with `--txindex`. That flag cannot be combined with `--prune`.
+
+### Docker
+
+```bash
+cp .env.example .env
+docker compose up -d --build
+```
+
+`compose.yaml` starts two services, `node` (a Scruple full node built from `docker/node.Dockerfile`) and `pool` (built from `Dockerfile`). Settings come from `.env`, see `.env.example`. The pool listens on `127.0.0.1:${POOL_PORT}` and expects a reverse proxy in front for TLS. The node's P2P port is published, its RPC port is not.
+
+| Variable | Used for | Default |
+|---|---|---|
+| `NETWORK` | `mainnet`, `testnet` or `devnet` | `mainnet` |
+| `P2P_PORT` | node P2P port | `18333` |
+| `RPC_PORT` | node RPC port | `18332` |
+| `EXTERNAL_ADDR` | node public address, required | none |
+| `POOL_PORT` | host port for the pool | `8334` |
+| `POOL_NAME` | pool name | `Scruple Pool` |
+| `SITE_URL`, `POOL_TAG`, `FEE_ADDRESS` | site URL, pool tag, fee address | empty |
+| `FEE_BPS` | pool fee in basis points | `0` |
+| `MIN_PAYOUT_GRAINS` | smallest payout | `1000000` |
+| `MAX_CONNS_PER_IP` | connections per source IP | `32` |
+| `NODE_DATA`, `POOL_DATA` | host directories for node and pool state | `./node-data`, `./pool-data` |
+| `DATA_UID`, `DATA_GID` | user the containers run as | `10001` |
+
+The `pool` image alone is also usable. It runs as user 10001, keeps state in the `/data` volume and listens on `0.0.0.0:8334`.
+
+## Settings
+
+Every setting is a flag or an environment variable. The flag wins.
+
+| Flag | Environment variable | Default | Meaning |
+|---|---|---|---|
+| `--network` | `SCRUPLE_POOL_NETWORK` | `mainnet` | `mainnet`, `testnet` or `devnet` |
+| `--listen` | `SCRUPLE_POOL_LISTEN` | `0.0.0.0:8334` | HTTP and WebSocket bind address |
+| `--data-dir` | `SCRUPLE_POOL_DATA_DIR` | `./pool-data` | state directory |
+| `--node-rpc` | `SCRUPLE_POOL_NODE_RPC` | `127.0.0.1:18332` | node JSON-RPC host and port |
+| `--rpc-cookie` | `SCRUPLE_POOL_RPC_COOKIE` | none | node `.cookie` file, or the raw 64 character token |
+| `--pool-name` | `SCRUPLE_POOL_NAME` | `Scruple Pool` | name shown in the welcome message, stats and page titles |
+| `--site-url` | `SCRUPLE_POOL_SITE_URL` | none | public URL for canonical links, Open Graph tags and the sitemap. Without it the request host is used |
+| `--pool-tag` | `SCRUPLE_POOL_TAG` | none | pool tag added to each block's coinbase, see below |
+| `--fee-bps` | `SCRUPLE_POOL_FEE_BPS` | `0` | pool fee in basis points, capped at 5000 |
+| `--fee-address` | `SCRUPLE_POOL_FEE_ADDRESS` | none | address that receives the fee. With no fee address no fee is charged |
+| `--fee-address-file` | `SCRUPLE_POOL_FEE_ADDRESS_FILE` | none | file holding the fee address, read again before each block settles |
+| `--min-payout-grains` | `SCRUPLE_POOL_MIN_PAYOUT_GRAINS` | `10000000` | smallest pending balance that gets paid. 1 XSL is 100000000 grains. The code never goes below the node's dust floor of 5000 |
+| `--pplns-shares` | `SCRUPLE_POOL_PPLNS_SHARES` | `200000` | most recent shares looked at when a block is found |
+| `--pplns-window-factor` | `SCRUPLE_POOL_PPLNS_WINDOW_FACTOR` | `2` | window length as a multiple of one block's expected work, 0 means the share cap only |
+| `--initial-share-diff` | `SCRUPLE_POOL_INITIAL_SHARE_DIFF` | `8192` | starting share difficulty for a new worker |
+| `--min-share-diff` | `SCRUPLE_POOL_MIN_SHARE_DIFF` | `4` | lowest share difficulty |
+| `--target-share-secs` | `SCRUPLE_POOL_TARGET_SHARE_SECS` | `20` | seconds between shares that difficulty retargeting aims for |
+| `--max-conns-per-ip` | `SCRUPLE_POOL_MAX_CONNS_PER_IP` | `32` | WebSocket connections per source IP |
+| `--template-poll-ms` | `SCRUPLE_POOL_TEMPLATE_POLL_MS` | `1500` | how often the node is asked for a block template, kept between 200 and 10000 |
+| `--payout-interval-secs` | `SCRUPLE_POOL_PAYOUT_INTERVAL_SECS` | `15` | how often maturity and payouts are checked, kept between 1 and 300 |
+| `--worker-idle-secs` | `SCRUPLE_POOL_WORKER_IDLE_SECS` | `90` | a worker that sends nothing for this long is dropped |
+| `--wallet-passphrase` | `SCRUPLE_POOL_WALLET_PASSPHRASE` | none | encrypts `pool-wallet.json` at rest |
+| `--expose-public-miners` | `SCRUPLE_POOL_EXPOSE_PUBLIC_MINERS` | `false` | show shortened addresses, worker names and the fee address on the public API |
+
+## Dashboard
+
+The website in `web/` is built with Vite, Preact and TypeScript, and is embedded into the binary at compile time. The pool serves it on the same port as the API.
+
+| Page | Content |
+|---|---|
+| `/` | live hashrate, history charts, network figures, recent blocks, payouts and a leaderboard |
+| `/connect` | the endpoint, a mining command for your address and the pool terms |
+| `/miner/<address>` | workers, balances, hashrate history, payout history and a table of how each block was split |
+
+The pages are prerendered with placeholders for the site URL and name, and the pool fills those in per request. It also serves `robots.txt` and `sitemap.xml`. The `/miner` pages are marked `noindex`.
+
+Without a built `web/dist`, `build.rs` embeds a one line placeholder page, so `cargo build` and `cargo test` work on a fresh clone.
+
+## Public API
+
+All routes are `GET` and need no login.
+
+| Route | Returns |
+|---|---|
+| `/healthz` | `ok` |
+| `/api/v1/stats` | pool and network figures, the leaderboard, recent hashrate points |
+| `/api/v1/blocks`, `/api/v1/payouts` | the latest 50 blocks and 50 payouts |
+| `/api/v1/history?range=24h&points=288` | pool and network hashrate samples. `range` takes hours, days or weeks, for example `24h`, `30d`, `2w`, up to a year. `points` is 2 to 2000 |
+| `/api/v1/miner/<address>` | that address's workers, balances, accepted and rejected shares and its estimated share of the next block |
+| `/api/v1/miner/<address>/history` | that address's hashrate series, per worker. Takes `range` and `points` |
+| `/api/v1/miner/<address>/earnings` | the address's payouts and, for each block it earned from, its share and credit |
+| `/ws`, `/ws/pool` | the miner WebSocket |
+
+Miner addresses are not shown publicly. The leaderboard identifies a miner by the first 8 hex characters of a blake3 hash of its address, and block finders and payout recipients are blanked unless `--expose-public-miners` is set. The per address routes need the full address.
+
+## Data directory
+
+| File | Content |
+|---|---|
+| `pool.redb` | the ledger: shares, found blocks with their payout weights, miner balances, payouts and unfinished payouts, per worker counters, 5 minute work buckets for hashrate history, and hashrate samples |
+| `pool-wallet.json` | the pool's HD wallet, which receives block rewards and signs payouts. Encrypted if a passphrase is set |
+| `pool-wallet.mnemonic` | the 24 word seed, written once when the wallet is created, mode 0600 |
+
+Back up the mnemonic. It restores the wallet, and nothing else can pay out the balances recorded in the ledger.
+
+## How payouts work
+
+1. Every accepted share is stored with its difficulty. A worker's difficulty is retargeted so shares arrive about every `--target-share-secs`.
+2. When a share meets the full network target, the pool submits the block to the node and records it. At that moment it fixes the payout weights: the most recent shares, newest first, until their difficulty adds up to `--pplns-window-factor` times the block's expected work or until `--pplns-shares` shares are used. Weights are summed per address. Who found the block does not matter, unless no shares exist yet, in which case the finder gets it all.
+3. The block stays immature until it has the network's coinbase maturity (24 blocks on mainnet, 6 on testnet). Each payout check compares the stored hash with the node's chain. A match settles the block, a mismatch marks it orphaned and credits nothing.
+4. Settling takes the fee (`--fee-bps` of the reward, only if a fee address is set) and credits it to the fee address. The rest is split by weight and added to each miner's pending balance. Integer rounding leaves a few grains, which go to the miner with the largest weight.
+5. Miners whose pending balance is at least `--min-payout-grains` are paid in batches of up to 64 recipients, from the pool wallet's mature outputs. The on chain transaction fee is taken from the paid miners in proportion to their balances, and no miner pays more than one twentieth of their balance. A payout is written to the ledger before it is broadcast, and unfinished ones are reconciled at the next check, so a crash cannot pay twice or lose a balance.
+
+The numbers on the site come straight from the ledger. `total_paid_grains` is the sum of recorded payouts. The per block table on `/miner/<address>` recomputes each credit with the same split code the settlement uses.
+
+## Pool tag
+
+With `--pool-tag`, the pool changes each block template before miners get it. The coinbase gets a second output of 1 grain, and its 32 byte address field holds the tag text, ASCII, up to 32 bytes, padded with zeros. The first output is reduced by 1 grain, the merkle root is recomputed, and the block total is unchanged. Scruple transactions have no script or data field, so this output is the only place a tag can go. It can never be spent. A tag that is empty, longer than 32 bytes, not ASCII or containing control characters is ignored without an error, and blocks are then built without a tag. `pooltag::read_pool_tag` reads the tag back from a block.
+
+## Tests
+
+```bash
+cargo test --release
+cd web && bun test && bun run check
+```
+
+The Rust tests include a payout settlement suite and a site test that serves the dashboard through the real router. The end to end test `end_to_end_pool_mining_maturity_and_fee_batch_payout` in `tests/pool_roundtrip.rs` currently fails on a share count check and stops the rest of that file, so run `cargo test --release --lib --test payout_settlement --test site` for a clean result.
+
+More in `docs/`: architecture, protocol, deployment and development.
+
+## Licence
+
+MIT, see `LICENSE`.
