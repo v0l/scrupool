@@ -129,3 +129,23 @@ The tip change is placed at a random point inside the poll interval (1500 ms def
 | 16 | 592 | 4794 | 62.30 |
 
 `RandomXEngine` first hash on a new seed (light cache init): 393 ms, RSS up 258 MB. Full memory dataset init: 38704 ms, RSS up 2336 MB, no large pages on this host.
+
+## Changes
+
+Each change is one commit. Before and after rows come from the same bench, run on the same host on the same day.
+
+### TCP_NODELAY on accepted sockets
+
+`axum::serve` does not set `TCP_NODELAY`, so the pool's welcome frame and first job frame went out as two small writes and the second one waited for the client's delayed ACK. `http::serve` now wraps the listener with `tap_io(prepare_accepted_socket)`, which turns Nagle off on every accepted socket. This applies to share acks and job frames too.
+
+| measurement | before p50 | before p99 | after p50 | after p99 |
+|---|---|---|---|---|
+| 1 connected: welcome to first job received | 43.72 | 49.86 | 0.001 | 0.014 |
+| 1 connected: connect to first job, total | 45.98 | 50.19 | 0.099 | 1.36 |
+| 1 connected: reconnect same address and worker to first job | 44.03 | 48.01 | 0.104 | 3.38 |
+| 100 connected: connect to first job, total | 47.93 | 52.31 | 0.106 | 1.73 |
+| 100 connected: reconnect to first job | 47.96 | 51.95 | 0.111 | 2.52 |
+| 1000 connected: connect to first job, total | 43.96 | 51.90 | 0.112 | 2.55 |
+| 1000 connected: reconnect to first job | 44.01 | 48.04 | 0.105 | 4.07 |
+
+Load during the after run was 72 to 86. A reconnect with the same address and worker name now costs the same as a fresh connect: the pool registers it as a new session with a fresh nonce slot, and nothing treats it as a duplicate.

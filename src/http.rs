@@ -7,6 +7,7 @@ use axum::extract::{ConnectInfo, Path, Query, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::get;
+use axum::serve::ListenerExt;
 use axum::{Json, Router};
 use scruple::pool::{PoolClientMsg, PoolServerMsg, PROTOCOL_VERSION};
 use scruple::pow::{difficulty_to_target, effective_share_target};
@@ -36,10 +37,16 @@ pub fn build_router(coord: Arc<PoolCoordinator>) -> Router {
 
 pub async fn serve(listener: tokio::net::TcpListener, coord: Arc<PoolCoordinator>) -> std::io::Result<()> {
     axum::serve(
-        listener,
+        listener.tap_io(prepare_accepted_socket),
         build_router(coord).into_make_service_with_connect_info::<SocketAddr>(),
     )
     .await
+}
+
+pub fn prepare_accepted_socket(socket: &mut tokio::net::TcpStream) {
+    if let Err(e) = socket.set_nodelay(true) {
+        eprintln!("[scrupool] set_nodelay on accepted socket: {e}");
+    }
 }
 
 fn api_router(coord: Arc<PoolCoordinator>) -> Router {
@@ -405,6 +412,18 @@ mod tests {
 
     fn ip(s: &str) -> IpAddr {
         s.parse().unwrap()
+    }
+
+    #[tokio::test]
+    async fn accepted_sockets_disable_nagle() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let (mut accepted, _) = listener.accept().await.unwrap();
+        assert!(!accepted.nodelay().unwrap());
+        prepare_accepted_socket(&mut accepted);
+        assert!(accepted.nodelay().unwrap());
+        drop(client);
     }
 
     #[test]
