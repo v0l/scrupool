@@ -1,7 +1,7 @@
 services:
   pool:
     build: .
-    image: scruple-pool
+    image: scrupool
     restart: unless-stopped
     environment:
       SCRUPLE_POOL_NETWORK: mainnet

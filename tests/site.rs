@@ -2,9 +2,9 @@ use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use clap::Parser;
 use http_body_util::BodyExt;
-use scruple_pool::config::PoolConfig;
-use scruple_pool::coordinator::PoolCoordinator;
-use scruple_pool::http::build_router;
+use scrupool::config::PoolConfig;
+use scrupool::coordinator::PoolCoordinator;
+use scrupool::http::build_router;
 use tower::ServiceExt;
 
 fn router(site_url: Option<&str>) -> axum::Router {
@@ -16,7 +16,7 @@ fn router(site_url: Option<&str>) -> axum::Router {
             .unwrap()
             .as_nanos()
     ));
-    let mut cfg = PoolConfig::try_parse_from(["scruple-pool", "--network", "mainnet"]).unwrap();
+    let mut cfg = PoolConfig::try_parse_from(["scrupool", "--network", "mainnet"]).unwrap();
     cfg.data_dir = dir;
     cfg.pool_name = "scruple.eu".into();
     cfg.site_url = site_url.map(str::to_owned);

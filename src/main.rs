@@ -2,10 +2,10 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use clap::Parser;
-use scruple_pool::config::PoolConfig;
-use scruple_pool::coordinator::PoolCoordinator;
-use scruple_pool::http::build_router;
-use scruple_pool::payouts::run_settlement_cycle;
+use scrupool::config::PoolConfig;
+use scrupool::coordinator::PoolCoordinator;
+use scrupool::http::build_router;
+use scrupool::payouts::run_settlement_cycle;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -16,7 +16,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let coord = PoolCoordinator::open(config.clone())?;
     eprintln!(
-        "[scruple-pool] listening on {} network={:?} rpc={} wallet_addr={} fee_bps={}",
+        "[scrupool] listening on {} network={:?} rpc={} wallet_addr={} fee_bps={}",
         listen_addr,
         config.network,
         config.node_rpc,
@@ -26,7 +26,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Wait briefly or do best-effort initial template pull so workers get work immediately on start.
     if let Err(e) = coord.refresh_template(true).await {
-        eprintln!("[scruple-pool] initial template wait ({e}); background poller will retry");
+        eprintln!("[scrupool] initial template wait ({e}); background poller will retry");
     }
 
     // Template & cookie poller loop.
@@ -40,7 +40,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if e.contains("unauthorized") || e.contains("missing --rpc-cookie") {
                         let _ = c.reload_cookie_fresh();
                     }
-                    eprintln!("[scruple-pool] template poll: {e}");
+                    eprintln!("[scrupool] template poll: {e}");
                 }
             }
         });
@@ -54,7 +54,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             loop {
                 ticker.tick().await;
                 if let Err(e) = run_settlement_cycle(&c).await {
-                    eprintln!("[scruple-pool] payout cycle: {e}");
+                    eprintln!("[scrupool] payout cycle: {e}");
                 }
             }
         });

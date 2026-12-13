@@ -8,10 +8,10 @@ use scruple::pow::RandomXEngine;
 use scruple::rpc::{call_rpc, start_rpc, SpendableUtxo};
 use scruple::types::OutPoint;
 use scruple::wallet::Wallet;
-use scruple_pool::config::PoolConfig;
-use scruple_pool::coordinator::PoolCoordinator;
-use scruple_pool::ledger::{BlockStatus, PendingPayout};
-use scruple_pool::payouts::{reconcile_pending_payouts, run_settlement_cycle};
+use scrupool::config::PoolConfig;
+use scrupool::coordinator::PoolCoordinator;
+use scrupool::ledger::{BlockStatus, PendingPayout};
+use scrupool::payouts::{reconcile_pending_payouts, run_settlement_cycle};
 
 struct Harness {
     dir: std::path::PathBuf,

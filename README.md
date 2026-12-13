@@ -1,5 +1,4 @@
-# scruple-pool
-
+# scrupool
 Headless pure-Rust PPLNS mining pool coordinator for [Scruple (`XSL` / `℈`)](https://scruple.money), implementing the open `scruple-pool-v1` JSON-over-WebSocket protocol.
 
 Any Scruple operator can run this standalone service alongside a local `scruple node` to host a public or private mining pool with zero web-framework lock-in.
@@ -33,7 +32,7 @@ cargo build --release
 ## Docker
 
 ```bash
-docker build -t scruple-pool .
+docker build -t scrupool .
 docker compose up -d
 ```
 
@@ -53,8 +52,8 @@ cd web && bun install && POOL_URL=https://scruple.eu bun run dev
 # 1. Start a local Scruple node (cookie auth enabled automatically)
 scruple node --network mainnet --data-dir ./node-data --prune 2000
 
-# 2. Start scruple-pool
-scruple-pool \
+# 2. Start scrupool
+scrupool \
   --network mainnet \
   --listen 0.0.0.0:8334 \
   --data-dir ./pool-data \

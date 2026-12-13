@@ -6,7 +6,7 @@ use scruple::params::Network;
 
 #[derive(Debug, Clone, Parser)]
 #[command(
-    name = "scruple-pool",
+    name = "scrupool",
     version,
     about = "Headless pure-Rust PPLNS mining pool coordinator for Scruple (XSL / ℈)"
 )]

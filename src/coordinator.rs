@@ -1948,7 +1948,7 @@ mod tests {
             bech
         );
 
-        let mut cfg = PoolConfig::try_parse_from(["scruple-pool", "--network", "mainnet"]).unwrap();
+        let mut cfg = PoolConfig::try_parse_from(["scrupool", "--network", "mainnet"]).unwrap();
         cfg.data_dir = dir.clone();
         cfg.fee_address = Some(legacy.clone());
 

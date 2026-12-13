@@ -11,10 +11,10 @@ use scruple::pool::{run_pool_miner, PoolMineConfig};
 use scruple::pow::RandomXEngine;
 use scruple::rpc::{call_rpc, start_rpc};
 use scruple::wallet::Wallet;
-use scruple_pool::config::PoolConfig;
-use scruple_pool::coordinator::PoolCoordinator;
-use scruple_pool::http::build_router;
-use scruple_pool::payouts::run_settlement_cycle;
+use scrupool::config::PoolConfig;
+use scrupool::coordinator::PoolCoordinator;
+use scrupool::http::build_router;
+use scrupool::payouts::run_settlement_cycle;
 
 fn temp_dir(tag: &str) -> std::path::PathBuf {
     let mut p = std::env::temp_dir();
@@ -158,7 +158,7 @@ async fn end_to_end_pool_mining_maturity_and_fee_batch_payout() {
     )
     .unwrap();
     assert_eq!(
-        scruple_pool::pooltag::read_pool_tag(&chain_block).as_deref(),
+        scrupool::pooltag::read_pool_tag(&chain_block).as_deref(),
         Some("/test-pool/"),
         "node accepted a block carrying the pool tag"
     );
