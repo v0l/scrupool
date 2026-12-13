@@ -1,0 +1,131 @@
+# Latency
+
+How long the pool takes to hand miners new work, to accept a share, and to pass a found block to the node. Every number here comes from `tests/latency.rs`, and every change made because of it has a before and an after row.
+
+## How to run it
+
+```bash
+ulimit -n 65536
+cargo test --release --test latency -- --ignored --nocapture --test-threads 1
+```
+
+The benches are ignored in a normal `cargo test` run. They start the real pool code (`scrupool::http::serve`, `PoolCoordinator::run_template_poller`, `handle_submit_share`) against a small fake node RPC server in the test process, and connect fake miners as websocket clients that note the time each frame arrives. Nothing outside the test process is touched: each bench uses a temporary data dir and free ports. `bench_node_rpc` also starts a real Scruple devnet node in process to time its RPC. The 1000 miner case needs about 2000 open sockets, hence the `ulimit`.
+
+| Bench | Measures |
+|---|---|
+| `bench_template_fanout_and_accept` | node tip change to every miner holding the new job, at 1, 10, 100 and 1000 connected miners. Connect to first job, split into stages, and reconnect with the same address and worker name, at 1, 100 and 1000 connected |
+| `bench_share_submission` | a valid share, split into coordinator lock wait, verify semaphore wait, RandomX engine wait, RandomX hash and ledger commit, at 1, 4 and 16 concurrent submitters. Also submit to ack over a real websocket, the ledger write alone, and the JSON cost of one submit and one job message |
+| `bench_block_found` | share received to `submit_block` sent, and to the ack being ready |
+| `bench_node_rpc` | one `info` through `node_rpc_call`, against the fake node and against a real devnet node |
+| `bench_randomx_modes` | the node crate's `RandomXEngine` (what the pool uses) against `RandomXMiner` in light and full memory mode: per hash latency, init time, memory, and hashes per second at 1, 4 and 16 threads |
+
+## Machine
+
+AMD Ryzen Threadripper 9960X, 24 cores and 48 threads, 62 GB RAM, Linux 6.12, release build. The host was busy on purpose during every run (a desktop miner and other work): the load average is printed next to every row, and was about 60 on 48 threads. Absolute numbers on an idle server will be lower. Ratios between rows taken in the same run are what the changes below are judged on.
+
+## Before
+
+Measured on 2026-12-13 at commit `d4f8101` (the bench added, pool code unchanged apart from timing hooks).
+
+### Template distribution
+
+| measurement | samples | p50 ms | p95 ms | p99 ms | load |
+|---|---|---|---|---|---|
+| 1 miner: tip change to node served template (poll wait and info RPC) | 20 | 1136 | 1414 | 1490 | 60.35 |
+| 1 miner: template served to miner holding job | 20 | 0.123 | 0.238 | 2.40 | 60.35 |
+| 1 miner: tip change to miner holding job | 20 | 1136 | 1414 | 1490 | 60.35 |
+| 10 miners: tip change to node served template | 20 | 539 | 1436 | 1440 | 59.60 |
+| 10 miners: template served to first miner holding job | 20 | 0.300 | 2.83 | 3.16 | 59.60 |
+| 10 miners: tip change to each miner holding job | 200 | 539 | 1437 | 1441 | 59.60 |
+| 10 miners: tip change to last miner holding job | 20 | 539 | 1437 | 1441 | 59.60 |
+| 100 miners: tip change to node served template | 10 | 1188 | 1468 | 1468 | 62.90 |
+| 100 miners: template served to first miner holding job | 10 | 0.534 | 1.10 | 1.10 | 62.90 |
+| 100 miners: tip change to each miner holding job | 1000 | 1188 | 1471 | 1471 | 62.90 |
+| 100 miners: tip change to last miner holding job | 10 | 1189 | 1471 | 1471 | 62.90 |
+| 1000 miners: tip change to node served template | 5 | 279 | 1246 | 1246 | 58.29 |
+| 1000 miners: template served to first miner holding job | 5 | 0.707 | 2.89 | 2.89 | 58.29 |
+| 1000 miners: tip change to each miner holding job | 5000 | 288 | 1256 | 1258 | 58.29 |
+| 1000 miners: tip change to last miner holding job | 5 | 292 | 1258 | 1258 | 58.29 |
+
+The tip change is placed at a random point inside the poll interval (1500 ms default), so the poll wait is uniform between 0 and 1500 ms and its p50 moves with the small sample. Once the template exists, the last of 1000 miners holds it within about 13 ms (292 against 279).
+
+### Accept to first job
+
+| measurement | samples | p50 ms | p95 ms | p99 ms | load |
+|---|---|---|---|---|---|
+| 1 connected: TCP connect and websocket upgrade | 30 | 0.236 | 1.37 | 4.97 | 59.20 |
+| 1 connected: hello sent to welcome received (parse, address check, register) | 30 | 0.076 | 3.65 | 3.68 | 59.20 |
+| 1 connected: welcome to first job received | 30 | 43.72 | 47.73 | 49.86 | 59.20 |
+| 1 connected: connect to first job, total | 30 | 45.98 | 48.01 | 50.19 | 59.20 |
+| 1 connected: reconnect same address and worker to first job | 30 | 44.03 | 48.01 | 48.01 | 59.20 |
+| 100 connected: TCP connect and websocket upgrade | 30 | 0.253 | 3.61 | 4.42 | 62.90 |
+| 100 connected: hello sent to welcome received | 30 | 0.080 | 0.754 | 1.18 | 62.90 |
+| 100 connected: welcome to first job received | 30 | 46.62 | 47.73 | 48.23 | 62.90 |
+| 100 connected: connect to first job, total | 30 | 47.93 | 51.95 | 52.31 | 62.90 |
+| 100 connected: reconnect same address and worker to first job | 30 | 47.96 | 51.95 | 51.95 | 62.90 |
+| 1000 connected: TCP connect and websocket upgrade | 30 | 0.255 | 2.18 | 3.80 | 57.95 |
+| 1000 connected: hello sent to welcome received | 30 | 0.079 | 0.167 | 0.379 | 57.95 |
+| 1000 connected: welcome to first job received | 30 | 43.62 | 48.15 | 51.57 | 57.95 |
+| 1000 connected: connect to first job, total | 30 | 43.96 | 51.45 | 51.90 | 57.95 |
+| 1000 connected: reconnect same address and worker to first job | 30 | 44.01 | 48.03 | 48.04 | 57.95 |
+
+### Share submission
+
+| measurement | samples | p50 ms | p95 ms | p99 ms | load |
+|---|---|---|---|---|---|
+| 1 submitter: coordinator state lock wait | 60 | 0.000 | 0.000 | 0.000 | 60.69 |
+| 1 submitter: verify semaphore wait | 60 | 0.001 | 0.001 | 0.001 | 60.69 |
+| 1 submitter: RandomX engine mutex wait | 60 | 0.000 | 0.000 | 0.001 | 60.69 |
+| 1 submitter: RandomX light hash | 60 | 24.72 | 27.49 | 30.72 | 60.69 |
+| 1 submitter: ledger commit | 60 | 1.74 | 6.19 | 9.77 | 60.69 |
+| 1 submitter: coordinator total | 60 | 27.07 | 33.22 | 36.39 | 60.69 |
+| 4 submitters: coordinator state lock wait | 120 | 0.000 | 0.000 | 0.000 | 60.80 |
+| 4 submitters: verify semaphore wait | 120 | 0.001 | 0.001 | 0.001 | 60.80 |
+| 4 submitters: RandomX engine mutex wait | 120 | 71.66 | 87.35 | 147 | 60.80 |
+| 4 submitters: RandomX light hash | 120 | 24.31 | 31.10 | 36.55 | 60.80 |
+| 4 submitters: ledger commit | 120 | 1.74 | 5.61 | 6.82 | 60.80 |
+| 4 submitters: coordinator total | 120 | 99.56 | 120 | 171 | 60.80 |
+| 16 submitters: coordinator state lock wait | 192 | 0.000 | 0.000 | 0.000 | 60.81 |
+| 16 submitters: verify semaphore wait | 192 | 285 | 313 | 322 | 60.81 |
+| 16 submitters: RandomX engine mutex wait | 192 | 68.00 | 79.58 | 155 | 60.81 |
+| 16 submitters: RandomX light hash | 192 | 23.33 | 28.05 | 30.03 | 60.81 |
+| 16 submitters: ledger commit | 192 | 1.71 | 6.15 | 8.82 | 60.81 |
+| 16 submitters: coordinator total | 192 | 382 | 417 | 472 | 60.81 |
+| 1 submitter: websocket submit sent to ack received | 60 | 28.11 | 37.58 | 72.11 | 60.81 |
+| 4 submitters: websocket submit sent to ack received | 120 | 101 | 115 | 179 | 60.43 |
+| 16 submitters: websocket submit sent to ack received | 192 | 381 | 421 | 442 | 60.47 |
+| ledger `record_accepted_share` alone, sequential | 200 | 1.55 | 5.09 | 6.17 | 60.47 |
+| parse one submit message | 2000 | 0.000 | 0.001 | 0.001 | 60.47 |
+| build and serialize one job message | 2000 | 0.001 | 0.002 | 0.002 | 60.47 |
+
+### Block found
+
+| measurement | samples | p50 ms | p95 ms | p99 ms | load |
+|---|---|---|---|---|---|
+| share received to `submit_block` sent (hash and ledger share write first) | 12 | 28.89 | 31.90 | 32.03 | 60.69 |
+| `submit_block` RPC to the fake node | 12 | 0.392 | 3.98 | 6.55 | 60.69 |
+| share received to ack ready on a block (found block record, address rotation, new template) | 12 | 51.98 | 57.25 | 62.42 | 60.69 |
+
+### Node RPC
+
+| measurement | samples | p50 ms | p95 ms | p99 ms | load |
+|---|---|---|---|---|---|
+| `info` via `node_rpc_call`, fake node, new TCP connection per call | 300 | 0.053 | 0.489 | 3.76 | 64.50 |
+| `info` via `node_rpc_call`, in process Scruple devnet node | 200 | 25.16 | 28.02 | 30.72 | 63.42 |
+| `get_block_template` via `node_rpc_call`, in process Scruple devnet node | 100 | 25.15 | 28.78 | 31.92 | 63.42 |
+
+### RandomX verification
+
+| measurement | samples | p50 ms | p95 ms | p99 ms | load |
+|---|---|---|---|---|---|
+| `RandomXEngine` light `hash_header` (the pool today, VM reused) | 200 | 22.63 | 25.49 | 26.08 | 62.19 |
+| `RandomXMiner` light `hash_header` (new VM per call) | 100 | 22.30 | 24.50 | 32.03 | 62.19 |
+| `RandomXMiner` full memory `hash_header` (new VM per call) | 100 | 2.76 | 3.17 | 3.38 | 62.96 |
+
+| threads | light hashes/s | full memory hashes/s | load |
+|---|---|---|---|
+| 1 | 44 | 354 | 62.30 |
+| 4 | 179 | 1511 | 62.30 |
+| 16 | 592 | 4794 | 62.30 |
+
+`RandomXEngine` first hash on a new seed (light cache init): 393 ms, RSS up 258 MB. Full memory dataset init: 38704 ms, RSS up 2336 MB, no large pages on this host.
