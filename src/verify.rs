@@ -19,12 +19,31 @@ pub fn verifier_count(configured: usize, cpus: usize, mem_available_bytes: Optio
 }
 
 pub fn mem_available_bytes() -> Option<u64> {
-    std::fs::read_to_string("/proc/meminfo")
-        .ok()?
+    let host = std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|s| parse_meminfo_available(&s));
+    let cgroup = cgroup_headroom(
+        std::fs::read_to_string("/sys/fs/cgroup/memory.max").ok().as_deref(),
+        std::fs::read_to_string("/sys/fs/cgroup/memory.current").ok().as_deref(),
+    );
+    match (host, cgroup) {
+        (Some(h), Some(c)) => Some(h.min(c)),
+        (h, c) => h.or(c),
+    }
+}
+
+fn parse_meminfo_available(meminfo: &str) -> Option<u64> {
+    meminfo
         .lines()
         .find_map(|l| l.strip_prefix("MemAvailable:"))
         .and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<u64>().ok())
         .map(|kb| kb * 1024)
+}
+
+fn cgroup_headroom(max: Option<&str>, current: Option<&str>) -> Option<u64> {
+    let max: u64 = max?.trim().parse().ok()?;
+    let current: u64 = current.and_then(|c| c.trim().parse().ok()).unwrap_or(0);
+    Some(max.saturating_sub(current))
 }
 
 pub struct VerifierPool {
@@ -106,6 +125,17 @@ mod tests {
         assert_eq!(verifier_count(0, 8, Some(100 * 1024 * 1024)), 1);
         assert_eq!(verifier_count(0, 8, None), 1);
         assert_eq!(verifier_count(3, 48, Some(64 * gb)), 3);
+    }
+
+    #[test]
+    fn available_memory_reads_meminfo_and_a_container_limit() {
+        let meminfo = "MemTotal:       65176224 kB\nMemFree:  100 kB\nMemAvailable:    4194304 kB\n";
+        assert_eq!(parse_meminfo_available(meminfo), Some(4 * 1024 * 1024 * 1024));
+        assert_eq!(parse_meminfo_available("MemTotal: 1 kB\n"), None);
+        assert_eq!(cgroup_headroom(Some("max\n"), Some("100\n")), None);
+        assert_eq!(cgroup_headroom(Some("2147483648\n"), Some("1073741824\n")), Some(1073741824));
+        assert_eq!(cgroup_headroom(Some("100"), Some("200")), Some(0));
+        assert_eq!(cgroup_headroom(None, Some("1")), None);
     }
 
     #[tokio::test]
