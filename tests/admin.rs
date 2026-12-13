@@ -403,6 +403,32 @@ fn bip340_vectors_verify_as_published() {
     assert!(XOnlyPublicKey::from_slice(&bad_key).is_err());
 }
 
+#[tokio::test]
+async fn admin_token_output_is_accepted_by_the_admin_listener_for_reads_and_writes() {
+    let (app, coord) = app(&admin_a());
+    let dir = std::env::temp_dir().join(format!("scrupool_nsec_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let nsec = dir.join("key");
+    std::fs::write(&nsec, format!("{SECRET_A}\n")).unwrap();
+    let file = nsec.to_string_lossy().into_owned();
+
+    let read_url = format!("{SITE}/admin/api/v1/whoami");
+    let line = scrupool::admin::token::run(&["--nsec-file".into(), file.clone(), "get".into(), read_url]).unwrap();
+    let header = line.strip_prefix("Authorization: ").unwrap();
+    let (status, body) = call(&app, "GET", "/admin/api/v1/whoami", Some(header), "").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains(&admin_a()[0]));
+
+    let body = r#"{"confirm":true,"reason":"from the shell"}"#;
+    let write_url = format!("{SITE}/admin/api/v1/payouts/pause");
+    let line = scrupool::admin::token::run(&["--nsec-file".into(), file, "POST".into(), write_url, body.into()]).unwrap();
+    let header = line.strip_prefix("Authorization: ").unwrap();
+    let (status, _) = call(&app, "POST", "/admin/api/v1/payouts/pause", Some(header), body).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(coord.controls.payouts_paused());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn admin_token_header_is_accepted_by_the_verifier() {
     let out = scrupool::admin::token::run(&[
