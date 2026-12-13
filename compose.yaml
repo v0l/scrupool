@@ -1,21 +1,51 @@
 services:
+  node:
+    build:
+      context: .
+      dockerfile: docker/node.Dockerfile
+    image: scrupool-node
+    restart: unless-stopped
+    user: "${DATA_UID:-10001}:${DATA_GID:-10001}"
+    command:
+      - scruple
+      - node
+      - --network
+      - ${NETWORK:-mainnet}
+      - --data-dir
+      - /data
+      - --p2p
+      - 0.0.0.0:${P2P_PORT:-18333}
+      - --rpc
+      - 0.0.0.0:${RPC_PORT:-18332}
+      - --external-addr
+      - ${EXTERNAL_ADDR:?set EXTERNAL_ADDR in .env}
+      - --txindex
+      - --seed-mode
+    ports:
+      - "${P2P_PORT:-18333}:${P2P_PORT:-18333}"
+    volumes:
+      - ${NODE_DATA:-./node-data}:/data
+
   pool:
     build: .
     image: scrupool
     restart: unless-stopped
+    user: "${DATA_UID:-10001}:${DATA_GID:-10001}"
+    depends_on:
+      - node
     environment:
-      SCRUPLE_POOL_NETWORK: mainnet
-      SCRUPLE_POOL_NODE_RPC: host.docker.internal:18332
-      SCRUPLE_POOL_RPC_COOKIE: /run/node/.cookie
-      SCRUPLE_POOL_NAME: scruple.eu
-      SCRUPLE_POOL_SITE_URL: https://scruple.eu
-      SCRUPLE_POOL_TAG: /scruple.eu/
-      SCRUPLE_POOL_FEE_BPS: "100"
-      SCRUPLE_POOL_MIN_PAYOUT_GRAINS: "1000000"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+      SCRUPLE_POOL_NETWORK: ${NETWORK:-mainnet}
+      SCRUPLE_POOL_NODE_RPC: node:${RPC_PORT:-18332}
+      SCRUPLE_POOL_RPC_COOKIE: /node/.cookie
+      SCRUPLE_POOL_NAME: ${POOL_NAME:-Scruple Pool}
+      SCRUPLE_POOL_SITE_URL: ${SITE_URL:-}
+      SCRUPLE_POOL_TAG: ${POOL_TAG:-}
+      SCRUPLE_POOL_FEE_BPS: ${FEE_BPS:-0}
+      SCRUPLE_POOL_FEE_ADDRESS: ${FEE_ADDRESS:-}
+      SCRUPLE_POOL_MIN_PAYOUT_GRAINS: ${MIN_PAYOUT_GRAINS:-1000000}
+      SCRUPLE_POOL_MAX_CONNS_PER_IP: ${MAX_CONNS_PER_IP:-32}
     ports:
-      - "8334:8334"
+      - "127.0.0.1:${POOL_PORT:-8334}:8334"
     volumes:
-      - ./pool-data:/data
-      - /var/lib/scruple/.cookie:/run/node/.cookie:ro
+      - ${POOL_DATA:-./pool-data}:/data
+      - ${NODE_DATA:-./node-data}:/node:ro
