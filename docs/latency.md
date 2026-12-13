@@ -279,7 +279,7 @@ The share rate is set by vardiff: `--target-share-secs` defaults to 20 s per wor
 
 ### The node crate as a library
 
-The pool already links the node crate (`scruple` in `Cargo.toml`, pinned by `Cargo.lock` to rev `77932b4` of the `TekkadanPlays/scruple` repository, which is that repository's current head; the `scruple-money/scruple` line is at `93795da`). It uses `pow::RandomXEngine`, the target helpers, `rpc::call_rpc`, `ChainInfo`, the pool protocol types and the wallet. What the crate offers that the pool does not use yet, and what is missing:
+The pool already links the node crate (`scruple` in `Cargo.toml`, pinned by rev to release `v0.0.7`, commit `3a92cb1`, of the `scruple-money/scruple` repository). It uses `pow::RandomXEngine`, the target helpers, `rpc::call_rpc`, `ChainInfo`, the pool protocol types and the wallet. What the crate offers that the pool does not use yet, and what is missing:
 
 1. `RandomXMiner` (`pow.rs`) has light and full memory modes and shares one cache or dataset across worker threads, but only inside its own mining loops. Its public `hash_header` takes `&mut self` and creates a new VM on every call; it measured the same as `RandomXEngine` in light mode (22.30 against 22.63 ms p50), so VM creation is cheap next to a light hash. The shared cache types (`SharedCache`, `SharedDataset`) are private, so a pool cannot hold one cache and hand a VM to each thread. That is why the verifier pool keeps one `RandomXEngine`, and so one 258 MB cache, per engine. A `Send + Sync` verifier in the node crate would let N threads share one cache (258 MB total instead of 258 MB per engine) or one dataset. Suggested API, additive:
 

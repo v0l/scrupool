@@ -32,6 +32,18 @@ target/release/scrupool \
 
 The pool looks up its own payout transactions with the node's `get_tx` call, which needs the node to run with `--txindex`. That flag cannot be combined with `--prune`.
 
+### Scruple version
+
+The pool links the `scruple` crate from `https://github.com/scruple-money/scruple.git` and the node image builds the same repository, both pinned to the same commit. The pool library and the node it talks to must be the same line, so they are always bumped together.
+
+The rev is written in `Cargo.toml` (`rev = "..."`), in `Cargo.lock` and once in `docker/node.Dockerfile` (`ARG SCRUPLE_REV`). To bump it, change those, run `cargo update -p scruple` (never a blanket update) and check them with:
+
+```bash
+scripts/check-scruple-rev.sh
+```
+
+The same check runs in `cargo test --test scruple_rev`. The current pin is release `v0.0.7`, commit `3a92cb1f1657b0bc10237f4e6d85651565ebb11e`.
+
 ### Docker
 
 ```bash
