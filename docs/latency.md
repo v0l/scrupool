@@ -212,3 +212,53 @@ A winning share waited for its ledger write (1.7 ms alone, up to 17.8 ms p50 und
 | share received to ack ready on a block | 51.98 | 62.42 | 49.78 | 70.37 |
 
 What is left before the submit is the RandomX light hash (about 24 ms). The ack on a block still waits for the found block record, the pool address rotation (a `seen_addresses` RPC) and a fresh template (a `get_block_template` RPC), so the new job reaches miners straight after the block. Against a stock node those two RPCs cost about 25 ms each.
+
+## Decisions with numbers, nothing changed
+
+### Ledger durability stays immediate
+
+Each accepted share is one redb write transaction with `Durability::Immediate`, so one `fsync`. Measured on this host's NVMe (ext4), one 200 byte commit:
+
+| durability | p50 ms | p95 ms | p99 ms |
+|---|---|---|---|
+| `Immediate` | 1.52 | 5.12 | 5.52 |
+| `Eventual` | 1.55 | 5.12 | 5.44 |
+| `None` | 0.026 | 0.037 | 0.537 |
+
+`Eventual` saves nothing on Linux: in redb 2.6 it only differs on macOS (`F_BARRIERFSYNC`), and on Linux both call `fdatasync` (`file_backend/unix.rs`). The only cheaper level is `None`, which writes nothing durable until a later durable commit, and redb grows the file without bound if only `None` commits run. Using it for shares would mean a background task issuing a durable commit every so often, and a crash would lose every share since the last one: miners would lose credited work in the PPLNS window and their accepted counts would go backwards. The gain is about 1.5 ms per share at p50 against a 24 ms RandomX hash, or 6 percent of a share's time. At 16 concurrent submitters the ledger wait is larger (17.8 ms p50) because the single write lock serialises the fsyncs, but 16 shares arriving within one hash time is far above this pool's rate (next section). Not worth losing shares in a crash. Block found and payout records were never in scope and stay immediate.
+
+### Verification stays in light mode
+
+Full memory mode hashes in 2.76 ms against 22.6 ms for light, but it needs a 2.3 GB dataset that took 38.7 s to build on this host, rebuilt every RandomX epoch (2048 blocks, about 7 days at 300 s blocks) and at every pool restart. Light mode with the verifier pool reaches 44 hashes a second per engine, 592 at 16 threads (shared cache, `bench_randomx_modes`).
+
+The share rate is set by vardiff: `--target-share-secs` defaults to 20 s per worker. So 1000 connected workers send about 50 shares a second. One light engine can verify 44 a second, and the pool now runs as many as the host allows, so even 1000 workers need about 2 busy engines. Full memory would cut per share latency by about 20 ms, but the price is 2.3 GB of RAM (more than half of a 4 GB server like the testnet box), 39 s without verification at every start and every epoch (shares would queue or be refused), and no throughput gain the pool needs. Light mode stays. If the pool ever needs it, the right shape is one shared dataset with per thread VMs, which needs the node crate API below.
+
+### The node crate as a library
+
+The pool already links the node crate (`scruple` in `Cargo.toml`, pinned by `Cargo.lock` to rev `77932b4` of the `TekkadanPlays/scruple` repository, which is that repository's current head; the `scruple-money/scruple` line is at `93795da`). It uses `pow::RandomXEngine`, the target helpers, `rpc::call_rpc`, `ChainInfo`, the pool protocol types and the wallet. What the crate offers that the pool does not use yet, and what is missing:
+
+1. `RandomXMiner` (`pow.rs`) has light and full memory modes and shares one cache or dataset across worker threads, but only inside its own mining loops. Its public `hash_header` takes `&mut self` and creates a new VM on every call; it measured the same as `RandomXEngine` in light mode (22.30 against 22.63 ms p50), so VM creation is cheap next to a light hash. The shared cache types (`SharedCache`, `SharedDataset`) are private, so a pool cannot hold one cache and hand a VM to each thread. That is why the verifier pool keeps one `RandomXEngine`, and so one 258 MB cache, per engine. A `Send + Sync` verifier in the node crate would let N threads share one cache (258 MB total instead of 258 MB per engine) or one dataset. Suggested API, additive:
+
+```rust
+pub struct RandomXVerifier { /* Arc of the shared cache or dataset per seed, a pool of VMs */ }
+impl RandomXVerifier {
+    pub fn new(mode: RandomXMode) -> Self;
+    pub fn hash_header(&self, seed: Hash32, header: &BlockHeader) -> Result<Hash32, PowError>;
+}
+unsafe impl Send for RandomXVerifier {}
+unsafe impl Sync for RandomXVerifier {}
+```
+
+   `hash_header(&self)` would take a VM from an internal free list (creating one from the shared cache when empty) and return it after the hash. The memory saving on this host would be up to 21 x 258 MB with 22 engines.
+
+2. `rpc::call_rpc` opens a new TCP connection per call, sends `Connection: close`, and sets no `TCP_NODELAY`. The server side (`start_rpc_with_addr`) accepts on a non blocking listener and sleeps 25 ms whenever no connection is waiting, so every call from any client costs up to 25 ms. That one sleep is the floor of every number in the template path. Two changes in the node crate would remove it, and the first is enough: (a) a blocking accept, or a poll based wait, instead of `thread::sleep(25 ms)` on `WouldBlock`; (b) a long poll call that answers when the tip changes:
+
+```text
+method: wait_tip
+params: { "known_tip": "<hex>", "timeout_ms": <u64> }
+result: the same object as `info`, sent as soon as the tip differs from known_tip, or after timeout_ms
+```
+
+   With `wait_tip` the pool would learn a new tip as soon as the node connects the block, with one open request instead of 40 polls a second. What it would save, from today's numbers: the remaining 27 to 36 ms p50 from block on the node to miners is about one poll wait (0 to 25 ms) plus one `get_block_template` call (25 ms, nearly all of it the accept sleep). Fix (a) alone takes the 25 ms sleep out of both calls; (b) also takes out the poll wait.
+
+3. Following the chain in process. The node binary builds its state as `ChainState::open_with_config(params, data_dir, ...)`, wraps it in `NodeContext::new_with_config(chain, NodeContextConfig { peers, listen, ... })`, then `start_p2p` and `start_rpc_with_token` (`main.rs` of the node). All of these are public, and `tests/pool_roundtrip.rs` already runs a whole devnet node inside the pool's test process. A pool binary could do the same and read the tip and build templates from its own `ChainState`, with no RPC at all. Costs: a second full copy of chain state next to the existing node (the mainnet `chain.redb` is about 17 MB now, plus the node's own RandomX engine of 258 MB or more for block validation), its own P2P connections and initial sync, and the pool binary would carry consensus code. The real risk is consensus: the pool's linked rev and the node the operator runs are separate builds, and the `scruple-money/scruple` line (head `93795da`) does not contain the pinned rev at all. A pool that validates blocks with an older consensus could follow a different chain from the node next to it, and build templates on a block the network rejected, so every block it found would be orphaned. With RPC the node is the only judge of validity, and that must not change for a gain of about 30 ms. Not recommended. The node side fixes in point 2 give most of the gain with none of the risk.

@@ -259,6 +259,26 @@ async fn bench_share_submission() {
     }
     rows.push(row("ledger record_accepted_share alone, sequential", &mut commits));
 
+    for (name, durability) in [
+        ("Immediate", redb::Durability::Immediate),
+        ("Eventual", redb::Durability::Eventual),
+        ("None", redb::Durability::None),
+    ] {
+        const T: redb::TableDefinition<u64, &[u8]> = redb::TableDefinition::new("t");
+        let db = redb::Database::create(dir.join(format!("durability_{name}.redb"))).unwrap();
+        let payload = vec![7u8; 200];
+        let mut v = Vec::new();
+        for i in 0..200u64 {
+            let s = Instant::now();
+            let mut tx = db.begin_write().unwrap();
+            tx.set_durability(durability);
+            tx.open_table(T).unwrap().insert(i, payload.as_slice()).unwrap();
+            tx.commit().unwrap();
+            v.push(s.elapsed());
+        }
+        rows.push(row(&format!("redb commit of one 200 byte row, Durability::{name}"), &mut v));
+    }
+
     let submit = serde_json::to_string(&PoolClientMsg::Submit {
         req_id: 7,
         job_id: "j123-45".into(),
