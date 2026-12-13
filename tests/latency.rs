@@ -44,10 +44,11 @@ async fn spawn_reader(
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn bench_template_fanout_and_accept() {
+    let poll_ms = std::env::var("BENCH_TEMPLATE_POLL_MS").unwrap_or_else(|_| "25".into());
     let node = FakeNode::start(HARD_BITS).await;
     let dir = temp_dir("lat_tpl");
-    let pool = start_pool(pool_config(&node.addr, &dir, &[])).await;
-    let poll = pool.coord.config.template_poll_interval();
+    let pool = start_pool(pool_config(&node.addr, &dir, &["--template-poll-ms", &poll_ms])).await;
+    let poll = pool.coord.config.template_poll_interval().max(Duration::from_millis(25));
     let poller = tokio::spawn(Arc::clone(&pool.coord).run_template_poller());
     let address = devnet_address();
 
@@ -404,6 +405,118 @@ async fn bench_node_rpc() {
         rows.push(row(&format!("{method} via node_rpc_call, in process scruple devnet node"), &mut v));
     }
     print_table("Node RPC", &rows);
+    ctx.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn process_cpu() -> Duration {
+    let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
+    let after = stat.rsplit(')').next().unwrap_or("");
+    let f: Vec<&str> = after.split_whitespace().collect();
+    let ticks: u64 = f.get(11).and_then(|v| v.parse().ok()).unwrap_or(0)
+        + f.get(12).and_then(|v| v.parse().ok()).unwrap_or(0);
+    Duration::from_millis(ticks * 10)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn bench_template_real_node() {
+    let dir = temp_dir("lat_real");
+    let node_dir = dir.join("node");
+    std::fs::create_dir_all(&node_dir).unwrap();
+    let ctx = NodeContext::new_with_config(
+        ChainState::new_in_memory(NetworkParams::for_network(Network::Devnet)),
+        NodeContextConfig {
+            listen_addr: "127.0.0.1:0".into(),
+            initial_peers: Vec::new(),
+            external_addr: None,
+            dns_seeds: Vec::new(),
+            peers_file: None,
+            max_inbound: None,
+            no_announce: true,
+            seed_mode: false,
+        },
+    );
+    let (rpc_addr, _) = scruple::rpc::start_rpc_with_addr(Arc::clone(&ctx), "127.0.0.1:0", &node_dir).unwrap();
+    let mut cfg = pool_config(&rpc_addr.to_string(), &dir.join("pool"), &[]);
+    cfg.rpc_cookie = Some(node_dir.join(".cookie"));
+    let pool = start_pool(cfg).await;
+    let poll = pool.coord.config.template_poll_interval();
+
+    let cpu_window = Duration::from_secs(10);
+    let idle_cpu_start = process_cpu();
+    tokio::time::sleep(cpu_window).await;
+    let idle_cpu = process_cpu() - idle_cpu_start;
+    let poller = tokio::spawn(Arc::clone(&pool.coord).run_template_poller());
+    let poll_cpu_start = process_cpu();
+    tokio::time::sleep(cpu_window).await;
+    let poll_cpu = process_cpu() - poll_cpu_start;
+    println!(
+        "poll interval {poll:?}: pool and node CPU over {cpu_window:?}: idle {idle_cpu:?}, polling {poll_cpu:?}, so polling costs {:.2} percent of one core",
+        (poll_cpu.as_secs_f64() - idle_cpu.as_secs_f64()).max(0.0) / cpu_window.as_secs_f64() * 100.0
+    );
+
+    let address = devnet_address();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut readers = Vec::new();
+    let mut rows = Vec::new();
+    let mut connected = 0usize;
+    for (n, rounds) in [(1usize, 6usize), (100, 4)] {
+        while connected < n {
+            let (m, _) = FakeMiner::connect(pool.addr, &address, &format!("w{connected}")).await;
+            readers.push(spawn_reader(m, tx.clone(), connected).await);
+            connected += 1;
+        }
+        let mut tip_to_last = Vec::new();
+        let mut tip_to_each = Vec::new();
+        for _ in 0..rounds {
+            let phase = Duration::from_micros(rand::random::<u64>() % poll.as_micros().max(1) as u64);
+            tokio::time::sleep(phase).await;
+            let ctx_m = Arc::clone(&ctx);
+            let (height, t0) = tokio::task::spawn_blocking(move || {
+                let (mut block, seed, h) = ctx_m
+                    .chain
+                    .lock()
+                    .unwrap()
+                    .try_build_block_template_to(1, [0x99; 32])
+                    .unwrap();
+                let mut miner = RandomXMiner::new(RandomXMode::Light);
+                let cancel = Arc::new(AtomicBool::new(false));
+                let found = miner
+                    .mine_header(seed, block.header.clone(), 16, cancel, Arc::new(AtomicU64::new(0)))
+                    .unwrap()
+                    .unwrap();
+                block.header = found.0;
+                ctx_m.submit_local_block(block).unwrap();
+                (h, Instant::now())
+            })
+            .await
+            .unwrap();
+            let prefix = format!("j{}-", height + 1);
+            let mut seen = vec![false; n];
+            let mut got = 0;
+            while got < n {
+                let (idx, job_id, at) = rx.recv().await.unwrap();
+                if idx >= n || seen[idx] || !job_id.starts_with(&prefix) {
+                    continue;
+                }
+                seen[idx] = true;
+                got += 1;
+                tip_to_each.push(at.saturating_duration_since(t0));
+                if got == n {
+                    tip_to_last.push(at.saturating_duration_since(t0));
+                }
+            }
+        }
+        rows.push(row(&format!("real devnet node, {n} miners: block connected on node to each miner holding job"), &mut tip_to_each));
+        rows.push(row(&format!("real devnet node, {n} miners: block connected on node to last miner holding job"), &mut tip_to_last));
+    }
+    print_table("Template distribution against a real devnet node", &rows);
+    poller.abort();
+    pool.server.abort();
+    for r in readers {
+        r.abort();
+    }
     ctx.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }

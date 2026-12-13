@@ -30,6 +30,17 @@ use crate::ledger::{
     WorkBucket, WORKER_WORK_RETENTION_SECS,
 };
 
+pub const TEMPLATE_RETRY_AFTER_ERROR: Duration = Duration::from_millis(1500);
+
+pub fn template_poll_wait(configured: Duration, last_poll: Duration, ok: bool) -> Duration {
+    let paced = configured.max(last_poll);
+    if ok {
+        paced
+    } else {
+        paced.max(TEMPLATE_RETRY_AFTER_ERROR)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct BlockTemplateJob {
     pub job_id: String,
@@ -854,15 +865,18 @@ impl PoolCoordinator {
     }
 
     pub async fn run_template_poller(self: Arc<Self>) {
-        let mut ticker = tokio::time::interval(self.config.template_poll_interval());
+        let configured = self.config.template_poll_interval();
         loop {
-            ticker.tick().await;
-            if let Err(e) = self.refresh_template(false).await {
+            let started = Instant::now();
+            let polled = self.refresh_template(false).await;
+            let wait = template_poll_wait(configured, started.elapsed(), polled.is_ok());
+            if let Err(e) = polled {
                 if e.contains("unauthorized") || e.contains("missing --rpc-cookie") {
                     let _ = self.reload_cookie_fresh();
                 }
                 eprintln!("[scrupool] template poll: {e}");
             }
+            tokio::time::sleep(wait).await;
         }
     }
 
@@ -922,6 +936,16 @@ impl PoolCoordinator {
             }
         }
 
+        let published = if force || prev_changed || stale_age {
+            self.publish_new_template(force).await
+        } else {
+            Ok(())
+        };
+        self.refresh_network_stats(need_headers, need_mempool).await;
+        published
+    }
+
+    async fn refresh_network_stats(&self, need_headers: bool, need_mempool: bool) {
         if need_headers {
             if let Ok(hdr_val) = self
                 .node_rpc_call("get_headers", serde_json::json!({ "count": 61 }))
@@ -990,11 +1014,9 @@ impl PoolCoordinator {
                 guard.network.last_mempool_poll = Some(Instant::now());
             }
         }
+    }
 
-        if !force && !prev_changed && !stale_age {
-            return Ok(());
-        }
-
+    async fn publish_new_template(&self, force: bool) -> Result<(), String> {
         let pay_addr = self.current_mining_address();
         let tpl = self
             .node_rpc_call(
@@ -1935,6 +1957,16 @@ impl PoolCoordinator {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn template_poll_waits_as_long_as_the_last_poll_took() {
+        let ms = Duration::from_millis;
+        assert_eq!(template_poll_wait(ms(0), ms(25), true), ms(25));
+        assert_eq!(template_poll_wait(ms(100), ms(25), true), ms(100));
+        assert_eq!(template_poll_wait(ms(0), ms(0), true), ms(0));
+        assert_eq!(template_poll_wait(ms(0), ms(25), false), TEMPLATE_RETRY_AFTER_ERROR);
+        assert_eq!(template_poll_wait(ms(5000), ms(25), false), ms(5000));
+    }
 
     #[test]
     fn leaderboard_lists_active_miners_by_stable_hashed_id() {

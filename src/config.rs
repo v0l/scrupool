@@ -83,8 +83,8 @@ pub struct PoolConfig {
     #[arg(long, env = "SCRUPLE_POOL_MAX_CONNS_PER_IP", default_value_t = 32)]
     pub max_conns_per_ip: usize,
 
-    /// Template polling interval in milliseconds
-    #[arg(long, env = "SCRUPLE_POOL_TEMPLATE_POLL_MS", default_value_t = 1500)]
+    /// Pause between template polls in milliseconds; 0 starts the next `info` call as soon as the previous one returns
+    #[arg(long, env = "SCRUPLE_POOL_TEMPLATE_POLL_MS", default_value_t = 0)]
     pub template_poll_ms: u64,
 
     /// Payout & maturity check interval in seconds
@@ -134,7 +134,7 @@ impl PoolConfig {
     }
 
     pub fn template_poll_interval(&self) -> Duration {
-        Duration::from_millis(self.template_poll_ms.clamp(200, 10_000))
+        Duration::from_millis(self.template_poll_ms.min(10_000))
     }
 
     pub fn payout_interval(&self) -> Duration {

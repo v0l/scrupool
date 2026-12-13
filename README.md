@@ -81,7 +81,7 @@ Every setting is a flag or an environment variable. The flag wins.
 | `--min-share-diff` | `SCRUPLE_POOL_MIN_SHARE_DIFF` | `4` | lowest share difficulty |
 | `--target-share-secs` | `SCRUPLE_POOL_TARGET_SHARE_SECS` | `20` | seconds between shares that difficulty retargeting aims for |
 | `--max-conns-per-ip` | `SCRUPLE_POOL_MAX_CONNS_PER_IP` | `32` | WebSocket connections per source IP |
-| `--template-poll-ms` | `SCRUPLE_POOL_TEMPLATE_POLL_MS` | `1500` | how often the node is asked for a block template, kept between 200 and 10000 |
+| `--template-poll-ms` | `SCRUPLE_POOL_TEMPLATE_POLL_MS` | `0` | pause between template polls, at most 10000. The pool never polls faster than one `info` round trip: with 0 it asks again as soon as the last answer arrives, which is every 25 ms against a stock node. After a failed poll it waits at least 1500 ms |
 | `--payout-interval-secs` | `SCRUPLE_POOL_PAYOUT_INTERVAL_SECS` | `15` | how often maturity and payouts are checked, kept between 1 and 300 |
 | `--worker-idle-secs` | `SCRUPLE_POOL_WORKER_IDLE_SECS` | `90` | a worker that sends nothing for this long is dropped |
 | `--wallet-passphrase` | `SCRUPLE_POOL_WALLET_PASSPHRASE` | none | encrypts `pool-wallet.json` at rest |

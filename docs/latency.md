@@ -149,3 +149,19 @@ Each change is one commit. Before and after rows come from the same bench, run o
 | 1000 connected: reconnect to first job | 44.01 | 48.04 | 0.105 | 4.07 |
 
 Load during the after run was 72 to 86. A reconnect with the same address and worker name now costs the same as a fresh connect: the pool registers it as a new session with a fresh nonce slot, and nothing treats it as a duplicate.
+
+### Template poll paced by the info round trip
+
+The node has no push for a new tip. Its RPC (`rpc.rs` in the node crate) answers one request per TCP connection with `Connection: close`, has no long poll and no subscription, and its accept loop sleeps 25 ms whenever no connection is waiting. So one `info` call to a real node costs 25 ms (table above), however fast the pool asks. The poller used to wait a fixed 1500 ms between polls. Now it waits `max(--template-poll-ms, duration of the last poll)`, and the default is 0, so the next `info` starts as soon as the last one returns. The real round trip sets the pace, and it is measured on every poll rather than set by a constant. Headers and the template are still fetched only when the tip hash changes or the job is 30 s old. After a failed poll it waits at least 1500 ms, the old interval, so a node that is down is not hammered.
+
+`bench_template_real_node` mines blocks on an in process devnet node and times block connected on the node to each miner holding the new job. `bench_template_fanout_and_accept` runs against the fake node, paced at 25 ms (the measured real `info` cost) because the fake node answers in 0.05 ms.
+
+| measurement | before p50 | before p95 | after p50 | after p95 |
+|---|---|---|---|---|
+| real devnet node, 1 miner: block on node to miner holding job | 691 | 1367 | 27.20 | 46.01 |
+| real devnet node, 100 miners: block on node to last miner holding job | 879 | 1028 | 36.16 | 43.51 |
+| fake node, 1 miner: tip change to miner holding job | 1136 | 1414 | 12.54 | 21.50 |
+| fake node, 100 miners: tip change to last miner holding job | 1189 | 1471 | 7.72 | 34.36 |
+| fake node, 1000 miners: tip change to last miner holding job | 292 | 1258 | 30.60 | 43.53 |
+
+The real node before row was taken with the 1500 ms poll and 6 blocks, so its p50 is one sample from a uniform wait. On a tip change the template is now built and sent before the `get_headers` and `mempool` calls that feed the dashboard; before, each of those cost one more 25 ms node round trip ahead of the miners (the after p50 was 45.93 ms with the old order, 27.20 ms with the new one). What is left is about one `info` wait (0 to 25 ms) plus one `get_block_template` (25 ms). The cost: pool and node CPU together over 10 s went from 0.3 percent of one core at 1500 ms to 2.0 percent at back to back polls. A 1000 miner fanout after the template is built takes about 13 to 16 ms (first to last miner).
