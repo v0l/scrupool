@@ -71,6 +71,7 @@ Every setting is a flag or an environment variable. The flag wins.
 | `--rpc-cookie` | `SCRUPLE_POOL_RPC_COOKIE` | none | node `.cookie` file, or the raw 64 character token |
 | `--pool-name` | `SCRUPLE_POOL_NAME` | `Scruple Pool` | name shown in the welcome message, stats and page titles |
 | `--site-url` | `SCRUPLE_POOL_SITE_URL` | none | public URL for canonical links, Open Graph tags and the sitemap. Without it the request host is used |
+| `--web-dir` | `SCRUPLE_POOL_WEB_DIR` | `web/dist` | directory holding the built dashboard, read on each request. A blank value means the default. Relative paths are relative to the working directory. The image sets `/app/web` |
 | `--fee-bps` | `SCRUPLE_POOL_FEE_BPS` | `0` | pool fee in basis points, capped at 5000 |
 | `--fee-address` | `SCRUPLE_POOL_FEE_ADDRESS` | none | address that receives the fee. With no fee address no fee is charged |
 | `--fee-address-file` | `SCRUPLE_POOL_FEE_ADDRESS_FILE` | none | file holding the fee address, read again before each block settles |
@@ -90,7 +91,7 @@ Every setting is a flag or an environment variable. The flag wins.
 
 ## Dashboard
 
-The website in `web/` is built with Vite, Preact and TypeScript, and is embedded into the binary at compile time. The pool serves it on the same port as the API.
+The website in `web/` is built with Vite, Preact and TypeScript. The pool serves the built files from `--web-dir` on the same port as the API.
 
 | Page | Content |
 |---|---|
@@ -100,7 +101,9 @@ The website in `web/` is built with Vite, Preact and TypeScript, and is embedded
 
 The pages are prerendered with placeholders for the site URL and name, and the pool fills those in per request. It also serves `robots.txt` and `sitemap.xml`. The `/miner` pages are marked `noindex`.
 
-Without a built `web/dist`, `build.rs` embeds a one line placeholder page, so `cargo build` and `cargo test` work on a fresh clone.
+The binary does not contain the dashboard. Build it with `bun run build` in `web/`, then run `cargo run` from the repo root, which finds `web/dist`, or point `--web-dir` at another build. Files are read on each request and cached by modified time, so a rebuild shows without a restart. Dotfiles, paths with `..`, backslashes or NUL, and symlinks that leave the directory are never served. If the directory has no `index.html` the pool logs the path at start, keeps the API and WebSocket up, and answers dashboard routes with 404 `dashboard not built`.
+
+The Docker image builds `web/` in its own stage and copies `web/dist` to `/app/web`, with `SCRUPLE_POOL_WEB_DIR=/app/web`. The Rust layer does not depend on `web/`, so a dashboard change does not rebuild the binary. `scripts/check-web-types.sh [dir]` fails if a built file has an extension the pool has no content type for.
 
 ## Public API
 

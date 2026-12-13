@@ -2,14 +2,109 @@ use axum::body::Body;
 use axum::extract::State;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use rust_embed::RustEmbed;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+use std::time::SystemTime;
 
 const URL_PLACEHOLDER: &str = "https://__SITE_URL__.invalid";
 const NAME_PLACEHOLDER: &str = "__SITE_NAME__";
 
-#[derive(RustEmbed)]
-#[folder = "web/dist/"]
-struct Assets;
+const MAX_PATH_BYTES: usize = 1024;
+
+#[derive(Clone, PartialEq, Eq)]
+struct FileStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+    device: u64,
+    inode: u64,
+}
+
+impl FileStamp {
+    fn of(meta: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            modified: meta.modified().ok(),
+            len: meta.len(),
+            device: meta.dev(),
+            inode: meta.ino(),
+        }
+    }
+}
+
+pub struct WebAssets {
+    root: PathBuf,
+    cache: RwLock<HashMap<String, (FileStamp, Arc<Vec<u8>>)>>,
+}
+
+impl WebAssets {
+    pub fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            cache: RwLock::new(HashMap::new()),
+        }
+    }
+
+    pub fn is_built(&self) -> bool {
+        self.root.join("index.html").is_file()
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn get(&self, relative: &str) -> Option<Arc<Vec<u8>>> {
+        if !is_safe_relative(relative) {
+            return None;
+        }
+        let path = self.root.join(relative);
+        let meta = std::fs::metadata(&path).ok().filter(|m| m.is_file())?;
+        let stamp = FileStamp::of(&meta);
+        if let Some((cached, data)) = self.cache.read().ok()?.get(relative) {
+            if *cached == stamp {
+                return Some(data.clone());
+            }
+        }
+        let real = path.canonicalize().ok()?;
+        if !real.starts_with(self.root.canonicalize().ok()?) {
+            return None;
+        }
+        let data = Arc::new(std::fs::read(&real).ok()?);
+        self.cache
+            .write()
+            .ok()?
+            .insert(relative.to_owned(), (stamp, data.clone()));
+        Some(data)
+    }
+}
+
+fn is_safe_relative(relative: &str) -> bool {
+    !relative.is_empty()
+        && relative.len() <= MAX_PATH_BYTES
+        && !relative.contains(['\\', '\0'])
+        && relative
+            .split('/')
+            .all(|part| !part.is_empty() && !part.starts_with('.'))
+}
+
+#[derive(Clone)]
+pub struct WebState {
+    pub site: SiteInfo,
+    pub assets: Arc<WebAssets>,
+}
+
+impl WebState {
+    pub fn new(site: SiteInfo, web_dir: PathBuf) -> Self {
+        let assets = Arc::new(WebAssets::new(web_dir));
+        if !assets.is_built() {
+            eprintln!(
+                "[pool] dashboard not built: no index.html in {}, serving the API only (run bun run build in web/ or set --web-dir)",
+                assets.root().display()
+            );
+        }
+        Self { site, assets }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct SiteInfo {
@@ -128,7 +223,7 @@ fn respond(path: &str, bytes: Vec<u8>, status: StatusCode) -> Response {
 }
 
 pub async fn serve_spa(
-    State(site): State<SiteInfo>,
+    State(WebState { site, assets }): State<WebState>,
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
@@ -137,22 +232,22 @@ pub async fn serve_spa(
         return (StatusCode::NOT_FOUND, "not found\n").into_response();
     }
     for candidate in candidate_paths(path) {
-        let Some(file) = Assets::get(&candidate) else {
+        let Some(file) = assets.get(&candidate) else {
             continue;
         };
         if is_text_template(&candidate) {
-            let text = String::from_utf8_lossy(&file.data);
+            let text = String::from_utf8_lossy(&file);
             let filled = fill_placeholders(&text, &site.resolve_url(&headers), &site.name);
             return respond(&candidate, filled.into_bytes(), StatusCode::OK);
         }
-        return respond(&candidate, file.data.into_owned(), StatusCode::OK);
+        return respond(&candidate, file.to_vec(), StatusCode::OK);
     }
     if path.rsplit('/').next().is_some_and(|last| last.contains('.')) {
         return (StatusCode::NOT_FOUND, "not found\n").into_response();
     }
-    match Assets::get("index.html") {
+    match assets.get("index.html") {
         Some(file) => {
-            let text = String::from_utf8_lossy(&file.data);
+            let text = String::from_utf8_lossy(&file);
             let filled = fill_placeholders(&text, &site.resolve_url(&headers), &site.name);
             respond("index.html", filled.into_bytes(), StatusCode::OK)
         }
@@ -224,13 +319,14 @@ mod tests {
     }
 
     #[test]
-    fn every_embedded_file_has_a_known_content_type() {
-        let unknown: Vec<String> = Assets::iter()
-            .filter(|p| content_type(p) == "application/octet-stream")
-            .map(|p| p.into_owned())
-            .collect();
-        assert!(Assets::iter().next().is_some(), "web/dist is empty");
-        assert!(unknown.is_empty(), "no content type for {unknown:?}");
+    fn unsafe_relative_paths_are_rejected() {
+        for bad in ["", "../x", "a/../x", "a//b", "/a", "a\\b", "a\0b", ".env", "a/.b", ".", "a/./b"] {
+            assert!(!is_safe_relative(bad), "{bad:?}");
+        }
+        assert!(!is_safe_relative(&"a".repeat(MAX_PATH_BYTES + 1)));
+        for good in ["index.html", "assets/index-a.js", "connect/index.html", "v1.2/app.js"] {
+            assert!(is_safe_relative(good), "{good:?}");
+        }
     }
 
     #[test]

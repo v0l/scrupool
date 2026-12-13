@@ -39,6 +39,10 @@ pub struct PoolConfig {
     #[arg(long, env = "SCRUPLE_POOL_SITE_URL")]
     pub site_url: Option<String>,
 
+    /// Directory holding the built dashboard (`index.html` and `assets/`), read on each request
+    #[arg(long, env = "SCRUPLE_POOL_WEB_DIR", default_value = "web/dist")]
+    pub web_dir: PathBuf,
+
     /// Pool fee in basis points (`100` = 1.00%, max `5000` = 50%)
     #[arg(long, env = "SCRUPLE_POOL_FEE_BPS", default_value_t = 0)]
     pub fee_bps: u16,
@@ -118,6 +122,9 @@ impl PoolConfig {
         }
         self.fee_address = blank_to_none(self.fee_address);
         self.site_url = blank_to_none(self.site_url);
+        if self.web_dir.to_string_lossy().trim().is_empty() {
+            self.web_dir = PathBuf::from("web/dist");
+        }
         self.wallet_passphrase = self.wallet_passphrase.filter(|v| !v.is_empty());
         self.rpc_cookie = self.rpc_cookie.filter(|p| !p.as_os_str().is_empty());
         self.fee_address_file = self.fee_address_file.filter(|p| !p.as_os_str().is_empty());
