@@ -81,7 +81,7 @@ Every setting is a flag or an environment variable. The flag wins.
 | `--min-share-diff` | `SCRUPLE_POOL_MIN_SHARE_DIFF` | `4` | lowest share difficulty |
 | `--target-share-secs` | `SCRUPLE_POOL_TARGET_SHARE_SECS` | `20` | seconds between shares that difficulty retargeting aims for |
 | `--max-conns-per-ip` | `SCRUPLE_POOL_MAX_CONNS_PER_IP` | `32` | WebSocket connections per source IP |
-| `--template-poll-ms` | `SCRUPLE_POOL_TEMPLATE_POLL_MS` | `0` | pause between template polls, at most 10000. The pool never polls faster than one `info` round trip: with 0 it asks again as soon as the last answer arrives, which is every 25 ms against a stock node. After a failed poll it waits at least 1500 ms |
+| `--template-poll-ms` | `SCRUPLE_POOL_TEMPLATE_POLL_MS` | `0` | extra pause between template polls, at most 10000. The pool waits for the longest of this, the last `info` round trip and 25 ms (the measured stock node round trip), so it polls at most 40 times a second. After failed polls the wait doubles each time, up to 1500 ms |
 | `--verify-threads` | `SCRUPLE_POOL_VERIFY_THREADS` | `0` | most RandomX engines verifying shares at once. Each one holds up to two light caches of about 258 MB. 0 means the smaller of the CPU count and the available memory (or the container memory limit headroom) divided by 516 MB, read at start |
 | `--payout-interval-secs` | `SCRUPLE_POOL_PAYOUT_INTERVAL_SECS` | `15` | how often maturity and payouts are checked, kept between 1 and 300 |
 | `--worker-idle-secs` | `SCRUPLE_POOL_WORKER_IDLE_SECS` | `90` | a worker that sends nothing for this long is dropped |

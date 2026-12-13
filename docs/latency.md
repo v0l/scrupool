@@ -152,9 +152,17 @@ Load during the after run was 72 to 86. A reconnect with the same address and wo
 
 ### Template poll paced by the info round trip
 
-The node has no push for a new tip. Its RPC (`rpc.rs` in the node crate) answers one request per TCP connection with `Connection: close`, has no long poll and no subscription, and its accept loop sleeps 25 ms whenever no connection is waiting. So one `info` call to a real node costs 25 ms (table above), however fast the pool asks. The poller used to wait a fixed 1500 ms between polls. Now it waits `max(--template-poll-ms, duration of the last poll)`, and the default is 0, so the next `info` starts as soon as the last one returns. The real round trip sets the pace, and it is measured on every poll rather than set by a constant. Headers and the template are still fetched only when the tip hash changes or the job is 30 s old. After a failed poll it waits at least 1500 ms, the old interval, so a node that is down is not hammered.
+The node has no push for a new tip. Its RPC (`rpc.rs` in the node crate) answers one request per TCP connection with `Connection: close`, has no long poll and no subscription, and its accept loop sleeps 25 ms whenever no connection is waiting. So one `info` call to a stock node costs 25 ms (table above), however fast the pool asks. The poller used to wait a fixed 1500 ms between polls. Now it waits `max(--template-poll-ms, duration of the last poll, 25 ms)`, and the default for `--template-poll-ms` is 0.
 
-`bench_template_real_node` mines blocks on an in process devnet node and times block connected on the node to each miner holding the new job. `bench_template_fanout_and_accept` runs against the fake node, paced at 25 ms (the measured real `info` cost) because the fake node answers in 0.05 ms.
+The rule, and where each part comes from:
+
+1. Never sooner than the last poll took. A node that answers slowly is never asked again while it is still busy with the last call.
+2. Never sooner than 25 ms (`STOCK_NODE_INFO_ROUND_TRIP`), the `info` round trip measured against the stock node. Against a stock node this floor costs nothing, because the round trip is already 25 ms. Against a node that answers in 0.05 ms (the fake node, or a node whose accept loop no longer sleeps) it caps the pool at 40 polls a second, the same rate a stock node gets. Without the floor, `bench_poll_rate_fast_node` measured 595 `info` calls a second, 10.8 percent of a core for pool and fake node together, and about 3000 new TCP connections left in TIME_WAIT every 5 s (the node client opens one connection per call). With the floor it measured 37 calls a second and 1.2 percent of a core. `template_poll_rate_is_bounded_and_backs_off_on_errors` checks that a 0.05 ms node cannot exceed 40 polls a second.
+3. After a failed poll the wait doubles from that paced value on each failure in a row, up to 1500 ms, which is the previous fixed interval: a node that is down or restarting gets no more load than before this change, and a single failed call costs one extra round trip, not 1500 ms. A larger `--template-poll-ms` is still respected.
+
+Headers and the template are still fetched only when the tip hash changes or the job is 30 s old.
+
+`bench_template_real_node` mines blocks on an in process devnet node and times block connected on the node to each miner holding the new job. `bench_template_fanout_and_accept` runs against the fake node, where the 25 ms floor sets the pace.
 
 | measurement | before p50 | before p95 | after p50 | after p95 |
 |---|---|---|---|---|
@@ -164,7 +172,7 @@ The node has no push for a new tip. Its RPC (`rpc.rs` in the node crate) answers
 | fake node, 100 miners: tip change to last miner holding job | 1189 | 1471 | 7.72 | 34.36 |
 | fake node, 1000 miners: tip change to last miner holding job | 292 | 1258 | 30.60 | 43.53 |
 
-The real node before row was taken with the 1500 ms poll and 6 blocks, so its p50 is one sample from a uniform wait. On a tip change the template is now built and sent before the `get_headers` and `mempool` calls that feed the dashboard; before, each of those cost one more 25 ms node round trip ahead of the miners (the after p50 was 45.93 ms with the old order, 27.20 ms with the new one). What is left is about one `info` wait (0 to 25 ms) plus one `get_block_template` (25 ms). The cost: pool and node CPU together over 10 s went from 0.3 percent of one core at 1500 ms to 2.0 percent at back to back polls. A 1000 miner fanout after the template is built takes about 13 to 16 ms (first to last miner).
+The real node before row was taken with the 1500 ms poll and 6 blocks, so its p50 is one sample from a uniform wait. On a tip change the template is now built and sent before the `get_headers` and `mempool` calls that feed the dashboard; before, each of those cost one more 25 ms node round trip ahead of the miners (the after p50 was 45.93 ms with the old order, 27.20 ms with the new one). What is left is about one `info` wait (0 to 25 ms) plus one `get_block_template` (25 ms). The cost: pool and node CPU together over 10 s went from 0.3 percent of one core at 1500 ms to 1.3 to 2.0 percent at the paced rate (two runs). A 1000 miner fanout after the template is built takes about 13 to 16 ms (first to last miner).
 
 ### RandomX verifier pool
 

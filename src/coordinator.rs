@@ -30,15 +30,16 @@ use crate::ledger::{
     WorkBucket, WORKER_WORK_RETENTION_SECS,
 };
 
-pub const TEMPLATE_RETRY_AFTER_ERROR: Duration = Duration::from_millis(1500);
+pub const STOCK_NODE_INFO_ROUND_TRIP: Duration = Duration::from_millis(25);
+pub const TEMPLATE_RETRY_CAP: Duration = Duration::from_millis(1500);
 
-pub fn template_poll_wait(configured: Duration, last_poll: Duration, ok: bool) -> Duration {
-    let paced = configured.max(last_poll);
-    if ok {
-        paced
-    } else {
-        paced.max(TEMPLATE_RETRY_AFTER_ERROR)
+pub fn template_poll_wait(configured: Duration, last_poll: Duration, failures_in_a_row: u32) -> Duration {
+    let paced = configured.max(last_poll).max(STOCK_NODE_INFO_ROUND_TRIP);
+    if failures_in_a_row == 0 {
+        return paced;
     }
+    let backoff = paced.saturating_mul(1u32 << failures_in_a_row.min(16));
+    backoff.min(TEMPLATE_RETRY_CAP.max(configured))
 }
 
 #[derive(Debug, Clone)]
@@ -874,10 +875,12 @@ impl PoolCoordinator {
 
     pub async fn run_template_poller(self: Arc<Self>) {
         let configured = self.config.template_poll_interval();
+        let mut failures_in_a_row = 0u32;
         loop {
             let started = Instant::now();
             let polled = self.refresh_template(false).await;
-            let wait = template_poll_wait(configured, started.elapsed(), polled.is_ok());
+            failures_in_a_row = if polled.is_ok() { 0 } else { failures_in_a_row.saturating_add(1) };
+            let wait = template_poll_wait(configured, started.elapsed(), failures_in_a_row);
             if let Err(e) = polled {
                 if e.contains("unauthorized") || e.contains("missing --rpc-cookie") {
                     let _ = self.reload_cookie_fresh();
@@ -1960,13 +1963,20 @@ mod tests {
     use clap::Parser;
 
     #[test]
-    fn template_poll_waits_as_long_as_the_last_poll_took() {
+    fn template_poll_rate_is_bounded_and_backs_off_on_errors() {
         let ms = Duration::from_millis;
-        assert_eq!(template_poll_wait(ms(0), ms(25), true), ms(25));
-        assert_eq!(template_poll_wait(ms(100), ms(25), true), ms(100));
-        assert_eq!(template_poll_wait(ms(0), ms(0), true), ms(0));
-        assert_eq!(template_poll_wait(ms(0), ms(25), false), TEMPLATE_RETRY_AFTER_ERROR);
-        assert_eq!(template_poll_wait(ms(5000), ms(25), false), ms(5000));
+        let fast_node = Duration::from_micros(50);
+        assert_eq!(template_poll_wait(ms(0), fast_node, 0), STOCK_NODE_INFO_ROUND_TRIP);
+        assert_eq!(template_poll_wait(ms(0), ms(0), 0), STOCK_NODE_INFO_ROUND_TRIP);
+        assert_eq!(template_poll_wait(ms(0), ms(60), 0), ms(60));
+        assert_eq!(template_poll_wait(ms(100), ms(25), 0), ms(100));
+        assert_eq!(template_poll_wait(ms(0), fast_node, 1), ms(50));
+        assert_eq!(template_poll_wait(ms(0), fast_node, 2), ms(100));
+        assert_eq!(template_poll_wait(ms(0), fast_node, 6), TEMPLATE_RETRY_CAP);
+        assert_eq!(template_poll_wait(ms(0), fast_node, 40), TEMPLATE_RETRY_CAP);
+        assert_eq!(template_poll_wait(ms(5000), ms(25), 3), ms(5000));
+        let fast_node_cycle = template_poll_wait(ms(0), fast_node, 0) + fast_node;
+        assert!(Duration::from_secs(1).as_secs_f64() / fast_node_cycle.as_secs_f64() <= 40.0);
     }
 
     #[test]

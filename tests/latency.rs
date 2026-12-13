@@ -523,6 +523,39 @@ async fn bench_template_real_node() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn bench_poll_rate_fast_node() {
+    let node = FakeNode::start(HARD_BITS).await;
+    let dir = temp_dir("lat_pollrate");
+    let poll_ms = std::env::var("BENCH_TEMPLATE_POLL_MS").unwrap_or_else(|_| "0".into());
+    let pool = start_pool(pool_config(&node.addr, &dir, &["--template-poll-ms", &poll_ms])).await;
+    let window = Duration::from_secs(5);
+    let idle_start = process_cpu();
+    tokio::time::sleep(window).await;
+    let idle = process_cpu() - idle_start;
+    let calls_before = node.info_calls();
+    let poller = tokio::spawn(Arc::clone(&pool.coord).run_template_poller());
+    let cpu_start = process_cpu();
+    tokio::time::sleep(window).await;
+    let busy = process_cpu() - cpu_start;
+    let calls = node.info_calls() - calls_before;
+    poller.abort();
+    let time_wait = std::fs::read_to_string("/proc/net/tcp")
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.split_whitespace().nth(3) == Some("06"))
+        .count();
+    println!(
+        "fake node info in 0.05 ms, --template-poll-ms {poll_ms}: {:.0} info calls per second, pool and fake node CPU {:.1} percent of one core (idle {:.1}), host TIME_WAIT sockets after {window:?}: {time_wait}",
+        calls as f64 / window.as_secs_f64(),
+        busy.as_secs_f64() / window.as_secs_f64() * 100.0,
+        idle.as_secs_f64() / window.as_secs_f64() * 100.0,
+    );
+    pool.server.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn sample_header(seed_byte: u8) -> BlockHeader {
     BlockHeader {
         version: 1,
