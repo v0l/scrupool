@@ -15,7 +15,7 @@ use scruple::pow::{difficulty_to_target, effective_share_target};
 use crate::coordinator::{
     canonicalize_pool_address, now_unix_secs, BlockTemplateJob, PoolCoordinator,
 };
-use crate::web::{serve_spa, SiteInfo};
+use crate::web::{serve_spa, SiteInfo, WebState};
 
 const MAX_WS_MSG_BYTES: usize = 16 * 1024;
 
@@ -31,7 +31,8 @@ pub fn client_ip(peer: IpAddr, forwarded_for: Option<&str>) -> IpAddr {
 
 pub fn build_router(coord: Arc<PoolCoordinator>) -> Router {
     let site = SiteInfo::new(coord.config.site_url.as_deref(), &coord.config.pool_name);
-    let spa = Router::new().fallback(get(serve_spa)).with_state(site);
+    let web = WebState::new(site, coord.config.web_dir.clone());
+    let spa = Router::new().fallback(get(serve_spa)).with_state(web);
     api_router(coord).merge(spa)
 }
 
