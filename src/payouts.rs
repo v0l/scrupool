@@ -197,9 +197,7 @@ fn build_payout_tx(
     Ok(res)
 }
 
-/// Settle matured blocks (confirming on-chain hash vs orphan) and broadcast multi-output payouts
-/// to miners exceeding `min_payout_grains`.
-pub const NODE_REORG_LIMIT_BLOCKS: u64 = 288;
+pub const RECHECK_BLOCKS_AFTER_MATURITY: u64 = 288;
 
 pub async fn active_chain_hash(
     coord: &Arc<PoolCoordinator>,
@@ -219,6 +217,8 @@ pub async fn active_chain_hash(
         .map(str::to_owned))
 }
 
+/// Settle matured blocks (confirming on-chain hash vs orphan) and broadcast multi-output payouts
+/// to miners exceeding `min_payout_grains`.
 pub async fn run_settlement_cycle(coord: &Arc<PoolCoordinator>) -> Result<(), String> {
     reconcile_pending_payouts(coord).await?;
 
@@ -240,7 +240,7 @@ pub async fn run_settlement_cycle(coord: &Arc<PoolCoordinator>) -> Result<(), St
                     && info.height
                         < b.height
                             .saturating_add(maturity)
-                            .saturating_add(NODE_REORG_LIMIT_BLOCKS)
+                            .saturating_add(RECHECK_BLOCKS_AFTER_MATURITY)
             }
             BlockStatus::Orphaned => false,
         })
