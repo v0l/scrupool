@@ -13,15 +13,15 @@ use scruple::params::{
 };
 use scruple::pool::PROTOCOL_VERSION;
 use scruple::pow::{
-    effective_share_target, hash_difficulty_approx, hash_meets_target, work_from_bits,
-    RandomXEngine, U256,
+    effective_share_target, hash_difficulty_approx, hash_meets_target, work_from_bits, U256,
 };
 use scruple::rpc::{call_rpc, read_rpc_cookie, ChainInfo, MAX_ADDR_HASH_FILTER};
 use scruple::types::{Block, OutPoint};
 use scruple::wallet::Wallet;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{broadcast, Semaphore};
+use tokio::sync::broadcast;
 
+use crate::verify::{mem_available_bytes, verifier_count, VerifierPool};
 use crate::config::PoolConfig;
 use crate::ledger::{
     aggregate_rates, aligned_window, downsample_history, history_bucket, miner_block_earnings,
@@ -234,7 +234,6 @@ pub struct MinerLookupResponse {
 pub struct ShareStageTimes {
     pub state_lock_wait: Duration,
     pub verify_permit_wait: Duration,
-    pub engine_lock_wait: Duration,
     pub randomx_hash: Duration,
     pub ledger_commit: Duration,
     pub until_block_submit: Option<Duration>,
@@ -262,8 +261,7 @@ pub struct PoolCoordinator {
     rpc_cookie_cache: Mutex<Option<String>>,
     sparkline_cache: Mutex<Option<(u64, HashMap<String, MinerSeries>)>>,
     inner: Mutex<CoordinatorInner>,
-    verify_sem: Arc<Semaphore>,
-    rx_engine: Arc<Mutex<RandomXEngine>>,
+    verifiers: VerifierPool,
     next_slot: AtomicU64,
     next_job_seq: AtomicU64,
 }
@@ -655,6 +653,12 @@ impl PoolCoordinator {
             ledger.work_since_timestamp(last_block_ts).unwrap_or((0, 0));
 
         let (job_tx, _) = broadcast::channel(64);
+        let verifier_capacity = verifier_count(
+            config.verify_threads,
+            std::thread::available_parallelism().map_or(1, |n| n.get()),
+            mem_available_bytes(),
+        );
+        eprintln!("[pool] up to {verifier_capacity} RandomX verifier engines");
         Ok(Arc::new(Self {
             config,
             params,
@@ -681,8 +685,7 @@ impl PoolCoordinator {
                 last_persisted_bucket: 0,
                 network: NetworkPulseState::default(),
             }),
-            verify_sem: Arc::new(Semaphore::new(4)),
-            rx_engine: Arc::new(Mutex::new(RandomXEngine::new())),
+            verifiers: VerifierPool::new(verifier_capacity),
             next_slot: AtomicU64::new(1),
             next_job_seq: AtomicU64::new(1),
         }))
@@ -1206,25 +1209,12 @@ impl PoolCoordinator {
 
         // 2. Verify RandomX PoW hash in Light mode behind bounded semaphore.
         let permit_started = Instant::now();
-        let _permit = self.verify_sem.acquire().await.unwrap();
+        let mut lease = self.verifiers.checkout().await;
         times.verify_permit_wait = permit_started.elapsed();
-        let eng = Arc::clone(&self.rx_engine);
-        let hdr_check = header.clone();
-        let hash_res = tokio::task::spawn_blocking(move || {
-            let engine_started = Instant::now();
-            let mut rx = eng.lock().unwrap();
-            let engine_wait = engine_started.elapsed();
-            let hash_started = Instant::now();
-            let hash = rx.hash_header(seed, &hdr_check);
-            (hash, engine_wait, hash_started.elapsed())
-        })
-        .await
-        .map(|(hash, engine_wait, hash_time)| {
-            times.engine_lock_wait = engine_wait;
-            times.randomx_hash = hash_time;
-            hash
-        });
-        drop(_permit);
+        let hash_started = Instant::now();
+        let hash_res = lease.hash_header(seed, header.clone()).await;
+        times.randomx_hash = hash_started.elapsed();
+        drop(lease);
 
         let hash = match hash_res {
             Ok(Ok(h)) => h,

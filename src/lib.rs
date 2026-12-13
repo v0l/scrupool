@@ -4,3 +4,4 @@ pub mod http;
 pub mod ledger;
 pub mod payouts;
 pub mod web;
+pub mod verify;

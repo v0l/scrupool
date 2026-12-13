@@ -165,3 +165,23 @@ The node has no push for a new tip. Its RPC (`rpc.rs` in the node crate) answers
 | fake node, 1000 miners: tip change to last miner holding job | 292 | 1258 | 30.60 | 43.53 |
 
 The real node before row was taken with the 1500 ms poll and 6 blocks, so its p50 is one sample from a uniform wait. On a tip change the template is now built and sent before the `get_headers` and `mempool` calls that feed the dashboard; before, each of those cost one more 25 ms node round trip ahead of the miners (the after p50 was 45.93 ms with the old order, 27.20 ms with the new one). What is left is about one `info` wait (0 to 25 ms) plus one `get_block_template` (25 ms). The cost: pool and node CPU together over 10 s went from 0.3 percent of one core at 1500 ms to 2.0 percent at back to back polls. A 1000 miner fanout after the template is built takes about 13 to 16 ms (first to last miner).
+
+### RandomX verifier pool
+
+The pool verified every share on one `RandomXEngine` behind one mutex, under a semaphore of 4. Four shares in flight queued on the mutex, and the rest queued on the semaphore. `src/verify.rs` now keeps a pool of engines: a share takes an idle engine, or creates one if fewer than the capacity exist, and returns it when done. Each engine keeps its own `RandomXVM` per seed, so a hash never waits on another hash.
+
+The capacity is `min(available CPUs, MemAvailable / (258 MB x 2))`, worked out once at start, or `--verify-threads` when set. 258 MB is the RSS growth measured for one light engine on its first seed (`bench_randomx_modes`). The factor 2 is because an engine keeps up to two seeds (`MAX_CACHED_RANDOMX_VMS` in the node crate) across an epoch boundary. On this host it came to 22 (memory bound, about 10 GB available). On a 2 vCPU, 4 GB server it is 2. Engines are created only when shares actually arrive at the same time, so a quiet pool still holds one. A new engine pays the light cache init once, measured at about 400 ms alone and 2 s when 16 are built at once on this loaded host.
+
+The verification is unchanged: `RandomXEngine::hash_header` from the node crate on the job's seed and the share's header, the same call and the same reject reasons. `concurrent_hashes_use_separate_engines_and_agree` checks that pooled engines give the same hash as a fresh engine.
+
+| measurement | before p50 | before p95 | after p50 | after p95 |
+|---|---|---|---|---|
+| 1 submitter: coordinator total | 27.07 | 33.22 | 28.80 | 35.85 |
+| 4 submitters: wait for an engine (semaphore and mutex before, pool after) | 71.66 | 87.35 | 0.001 | 0.002 |
+| 4 submitters: coordinator total | 99.56 | 120 | 40.62 | 74.81 |
+| 16 submitters: wait for an engine | 353 | 393 | 0.001 | 0.002 |
+| 16 submitters: coordinator total | 382 | 417 | 76.16 | 185 |
+| 4 submitters: websocket submit sent to ack received | 101 | 115 | 36.68 | 115 |
+| 16 submitters: websocket submit sent to ack received | 381 | 421 | 113 | 203 |
+
+The before engine wait is the sum of the semaphore and mutex rows. Load during the after run was 82 to 109 on 48 threads, against 60 before. The after hash time rises with concurrency (26 ms alone, 47 ms p50 at 16) because 16 RandomX hashes now really run at once on a host that is already full. The ledger commit also rises under concurrency (1.8 ms alone, 17.8 ms p50 at 16), because shares that used to arrive one at a time now reach the ledger's single write lock together. That is the next queue.

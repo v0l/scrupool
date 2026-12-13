@@ -199,11 +199,13 @@ async fn bench_share_submission() {
 
     let mut rows = Vec::new();
     for (c, per_task) in [(1usize, 60usize), (4, 30), (16, 12)] {
+        let warm_started = Instant::now();
+        share_stage_round(&pool.coord, &address, c, 1).await;
+        println!("{c} submitters: warm up round (new verifier engines build their light cache) {} ms", fmt_ms(warm_started.elapsed()));
         let all = share_stage_round(&pool.coord, &address, c, per_task).await;
         let pick = |f: fn(&ShareStageTimes) -> Duration| -> Vec<Duration> { all.iter().map(f).collect() };
         rows.push(row(&format!("{c} submitters: coordinator state lock wait"), &mut pick(|t| t.state_lock_wait)));
-        rows.push(row(&format!("{c} submitters: verify semaphore wait"), &mut pick(|t| t.verify_permit_wait)));
-        rows.push(row(&format!("{c} submitters: RandomX engine mutex wait"), &mut pick(|t| t.engine_lock_wait)));
+        rows.push(row(&format!("{c} submitters: verifier pool wait"), &mut pick(|t| t.verify_permit_wait)));
         rows.push(row(&format!("{c} submitters: RandomX light hash"), &mut pick(|t| t.randomx_hash)));
         rows.push(row(&format!("{c} submitters: ledger commit"), &mut pick(|t| t.ledger_commit)));
         rows.push(row(&format!("{c} submitters: coordinator total"), &mut pick(|t| t.total)));

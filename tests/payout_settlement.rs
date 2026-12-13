@@ -103,6 +103,7 @@ impl Harness {
             max_conns_per_ip: 16,
             template_poll_ms: 250,
             payout_interval_secs: 1,
+        verify_threads: 0,
             worker_idle_secs: 90,
             wallet_passphrase: None,
             expose_public_miners: false,
