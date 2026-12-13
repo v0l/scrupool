@@ -75,7 +75,6 @@ async fn end_to_end_pool_mining_maturity_and_fee_batch_payout() {
         node_rpc: rpc_addr.clone(),
         rpc_cookie: Some(cookie_path),
         pool_name: "Test Devnet Pool".into(),
-        pool_tag: Some("/test-pool/".into()),
         site_url: None,
         fee_bps: 100, // 1% -> faucet_addr
         fee_address: Some(faucet_addr.clone()),
@@ -145,24 +144,6 @@ async fn end_to_end_pool_mining_maturity_and_fee_batch_payout() {
         tokio::time::sleep(Duration::from_millis(150)).await;
     }
     assert!(saw_leaderboard_hashrate, "expected a hashrate leaderboard entry while mining");
-
-    let on_chain = call_rpc(
-        &rpc_addr,
-        "get_block",
-        serde_json::json!({ "height": 1 }),
-        Some(&cookie),
-    )
-    .unwrap();
-    let chain_block = scruple::types::Block::from_bytes(
-        &hex::decode(on_chain["raw_hex"].as_str().unwrap()).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(
-        scrupool::pooltag::read_pool_tag(&chain_block).as_deref(),
-        Some("/test-pool/"),
-        "node accepted a block carrying the pool tag"
-    );
-    assert_eq!(chain_block.transactions[0].outputs.len(), 2);
 
     stop.store(true, Ordering::SeqCst);
     let mine_stats = miner_thread.join().unwrap().unwrap();

@@ -33,4 +33,4 @@ Cargo builds compile RandomX. Run them with a memory cap of several GB.
 
 ## Where things are
 
-See `docs/architecture.md` for the modules, `docs/protocol.md` for the wire protocol, `docs/deployment.md` for the servers and `docs/development.md` for tests and the web build.
+See `docs/protocol.md` for the wire protocol.

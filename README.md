@@ -49,7 +49,7 @@ docker compose up -d --build
 | `EXTERNAL_ADDR` | node public address, required | none |
 | `POOL_PORT` | host port for the pool | `8334` |
 | `POOL_NAME` | pool name | `Scruple Pool` |
-| `SITE_URL`, `POOL_TAG`, `FEE_ADDRESS` | site URL, pool tag, fee address | empty |
+| `SITE_URL`, `FEE_ADDRESS` | site URL, fee address | empty |
 | `FEE_BPS` | pool fee in basis points | `0` |
 | `MIN_PAYOUT_GRAINS` | smallest payout | `1000000` |
 | `MAX_CONNS_PER_IP` | connections per source IP | `32` |
@@ -71,7 +71,6 @@ Every setting is a flag or an environment variable. The flag wins.
 | `--rpc-cookie` | `SCRUPLE_POOL_RPC_COOKIE` | none | node `.cookie` file, or the raw 64 character token |
 | `--pool-name` | `SCRUPLE_POOL_NAME` | `Scruple Pool` | name shown in the welcome message, stats and page titles |
 | `--site-url` | `SCRUPLE_POOL_SITE_URL` | none | public URL for canonical links, Open Graph tags and the sitemap. Without it the request host is used |
-| `--pool-tag` | `SCRUPLE_POOL_TAG` | none | pool tag added to each block's coinbase, see below |
 | `--fee-bps` | `SCRUPLE_POOL_FEE_BPS` | `0` | pool fee in basis points, capped at 5000 |
 | `--fee-address` | `SCRUPLE_POOL_FEE_ADDRESS` | none | address that receives the fee. With no fee address no fee is charged |
 | `--fee-address-file` | `SCRUPLE_POOL_FEE_ADDRESS_FILE` | none | file holding the fee address, read again before each block settles |
@@ -139,10 +138,6 @@ Back up the mnemonic. It restores the wallet, and nothing else can pay out the b
 
 The numbers on the site come straight from the ledger. `total_paid_grains` is the sum of recorded payouts. The per block table on `/miner/<address>` recomputes each credit with the same split code the settlement uses.
 
-## Pool tag
-
-With `--pool-tag`, the pool changes each block template before miners get it. The coinbase gets a second output of 1 grain, and its 32 byte address field holds the tag text, ASCII, up to 32 bytes, padded with zeros. The first output is reduced by 1 grain, the merkle root is recomputed, and the block total is unchanged. Scruple transactions have no script or data field, so this output is the only place a tag can go. It can never be spent. A tag that is empty, longer than 32 bytes, not ASCII or containing control characters is ignored without an error, and blocks are then built without a tag. `pooltag::read_pool_tag` reads the tag back from a block.
-
 ## Tests
 
 ```bash
@@ -152,7 +147,7 @@ cd web && bun test && bun run check
 
 The Rust tests include a payout settlement suite and a site test that serves the dashboard through the real router. The end to end test `end_to_end_pool_mining_maturity_and_fee_batch_payout` in `tests/pool_roundtrip.rs` currently fails on a share count check and stops the rest of that file, so run `cargo test --release --lib --test payout_settlement --test site` for a clean result.
 
-More in `docs/`: architecture, protocol, deployment and development.
+The wire protocol is in `docs/protocol.md`.
 
 ## Licence
 

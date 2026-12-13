@@ -23,7 +23,6 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, Semaphore};
 
 use crate::config::PoolConfig;
-use crate::pooltag::{apply_pool_tag, normalize_tag};
 use crate::ledger::{
     aggregate_rates, aligned_window, downsample_history, history_bucket, miner_block_earnings,
     miner_payout_entries, series_start, sum_buckets, BlockStatus, HistorySample, MinerAccount,
@@ -607,6 +606,7 @@ pub fn load_or_create_wallet(
 
 impl PoolCoordinator {
     pub fn open(config: PoolConfig) -> Result<Arc<Self>, String> {
+        let config = config.normalized();
         fs::create_dir_all(&config.data_dir)
             .map_err(|e| format!("create data dir {}: {e}", config.data_dir.display()))?;
         let params = NetworkParams::for_network(config.network);
@@ -1017,10 +1017,7 @@ impl PoolCoordinator {
         let seed_vec = hex::decode(seed_hex).map_err(|e| format!("bad seed_hash: {e}"))?;
         let seed: Hash32 = seed_vec.try_into().map_err(|_| "seed_hash not 32B")?;
         let blk_bytes = hex::decode(block_hex).map_err(|e| format!("bad block_hex: {e}"))?;
-        let mut block = Block::from_bytes(&blk_bytes).map_err(|e| format!("bad block: {e}"))?;
-        if let Some(tag) = self.config.pool_tag.as_deref().and_then(normalize_tag) {
-            apply_pool_tag(&mut block, &tag);
-        }
+        let block = Block::from_bytes(&blk_bytes).map_err(|e| format!("bad block: {e}"))?;
         let seq = self.next_job_seq.fetch_add(1, Ordering::Relaxed);
         let job_id = format!("j{height}-{seq}");
 
@@ -1998,6 +1995,25 @@ mod tests {
         assert_eq!(peak_rate(&buckets, start, now), 50_000);
         let coarse = sparkline_points(&buckets, start, now);
         assert!(coarse.iter().copied().max().unwrap() < 50_000);
+    }
+
+    #[test]
+    fn blank_optional_settings_from_compose_are_treated_as_unset() {
+        let dir = std::env::temp_dir().join(format!(
+            "scruple_coord_blank_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut cfg = PoolConfig::try_parse_from(["scrupool", "--network", "testnet"]).unwrap();
+        cfg.data_dir = dir.clone();
+        cfg.fee_address = Some(String::new());
+        cfg.site_url = Some("  ".into());
+        let coord = PoolCoordinator::open(cfg).expect("blank fee address must not abort startup");
+        assert!(coord.active_fee_address().is_none());
+        assert!(coord.config.site_url.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -82,14 +82,44 @@ fn cache_control(path: &str) -> &'static str {
     }
 }
 
+const CONTENT_TYPES: &[(&str, &str)] = &[
+    ("html", "text/html"),
+    ("js", "text/javascript"),
+    ("mjs", "application/javascript"),
+    ("css", "text/css"),
+    ("xml", "text/xml"),
+    ("txt", "text/plain"),
+    ("svg", "image/svg+xml"),
+    ("png", "image/png"),
+    ("jpg", "image/jpeg"),
+    ("jpeg", "image/jpeg"),
+    ("webp", "image/webp"),
+    ("gif", "image/gif"),
+    ("ico", "image/x-icon"),
+    ("woff", "application/font-woff"),
+    ("woff2", "font/woff2"),
+    ("json", "application/json"),
+    ("map", "text/plain"),
+    ("webmanifest", "application/manifest+json"),
+];
+
+pub fn content_type(path: &str) -> &'static str {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.rsplit_once('.')
+        .filter(|(stem, _)| !stem.is_empty())
+        .and_then(|(_, ext)| {
+            CONTENT_TYPES
+                .iter()
+                .find(|(known, _)| known.eq_ignore_ascii_case(ext))
+        })
+        .map_or("application/octet-stream", |(_, mime)| mime)
+}
+
 fn respond(path: &str, bytes: Vec<u8>, status: StatusCode) -> Response {
-    let mime = mime_guess::from_path(path).first_or_octet_stream();
     let mut resp = Response::new(Body::from(bytes));
     *resp.status_mut() = status;
     let headers = resp.headers_mut();
-    if let Ok(v) = HeaderValue::from_str(mime.as_ref()) {
-        headers.insert(header::CONTENT_TYPE, v);
-    }
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type(path)));
     headers.insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static(cache_control(path)),
@@ -191,5 +221,49 @@ mod tests {
         assert!(cache_control("assets/index-abc.js").contains("immutable"));
         assert_eq!(cache_control("index.html"), "no-cache");
         assert_eq!(cache_control("connect/index.html"), "no-cache");
+    }
+
+    #[test]
+    fn every_embedded_file_has_a_known_content_type() {
+        let unknown: Vec<String> = Assets::iter()
+            .filter(|p| content_type(p) == "application/octet-stream")
+            .map(|p| p.into_owned())
+            .collect();
+        assert!(Assets::iter().next().is_some(), "web/dist is empty");
+        assert!(unknown.is_empty(), "no content type for {unknown:?}");
+    }
+
+    #[test]
+    fn content_types_follow_the_lowercase_extension() {
+        let table = [
+            ("index.html", "text/html"),
+            ("connect/index.HTML", "text/html"),
+            ("assets/index-abc.js", "text/javascript"),
+            ("assets/worker.mjs", "application/javascript"),
+            ("assets/index-abc.CSS", "text/css"),
+            ("favicon.svg", "image/svg+xml"),
+            ("og.png", "image/png"),
+            ("a.jpg", "image/jpeg"),
+            ("a.JPEG", "image/jpeg"),
+            ("a.webp", "image/webp"),
+            ("a.gif", "image/gif"),
+            ("favicon.ico", "image/x-icon"),
+            ("f.woff", "application/font-woff"),
+            ("assets/f-abc.woff2", "font/woff2"),
+            ("data.json", "application/json"),
+            ("site.webmanifest", "application/manifest+json"),
+            ("sitemap.xml", "text/xml"),
+            ("robots.txt", "text/plain"),
+            ("assets/index-abc.js.map", "text/plain"),
+            ("LICENSE", "application/octet-stream"),
+            ("v1.2/LICENSE", "application/octet-stream"),
+            ("v1.2/app.js", "text/javascript"),
+            (".hidden", "application/octet-stream"),
+            ("a.exe", "application/octet-stream"),
+            ("", "application/octet-stream"),
+        ];
+        for (path, expected) in table {
+            assert_eq!(content_type(path), expected, "{path}");
+        }
     }
 }
