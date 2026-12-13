@@ -595,6 +595,7 @@ pub fn load_or_create_wallet(
 
 impl PoolCoordinator {
     pub fn open(config: PoolConfig) -> Result<Arc<Self>, String> {
+        let config = config.normalized();
         fs::create_dir_all(&config.data_dir)
             .map_err(|e| format!("create data dir {}: {e}", config.data_dir.display()))?;
         let params = NetworkParams::for_network(config.network);
@@ -1924,6 +1925,27 @@ mod tests {
         assert_eq!(peak_rate(&buckets, start, now), 50_000);
         let coarse = sparkline_points(&buckets, start, now);
         assert!(coarse.iter().copied().max().unwrap() < 50_000);
+    }
+
+    #[test]
+    fn blank_optional_settings_from_compose_are_treated_as_unset() {
+        let dir = std::env::temp_dir().join(format!(
+            "scruple_coord_blank_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut cfg = PoolConfig::try_parse_from(["scrupool", "--network", "testnet"]).unwrap();
+        cfg.data_dir = dir.clone();
+        cfg.fee_address = Some(String::new());
+        cfg.site_url = Some("  ".into());
+        cfg.pool_tag = Some(String::new());
+        let coord = PoolCoordinator::open(cfg).expect("blank fee address must not abort startup");
+        assert!(coord.active_fee_address().is_none());
+        assert!(coord.config.site_url.is_none());
+        assert!(coord.config.pool_tag.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

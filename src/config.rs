@@ -112,6 +112,19 @@ pub struct PoolConfig {
 }
 
 impl PoolConfig {
+    pub fn normalized(mut self) -> Self {
+        fn blank_to_none(value: Option<String>) -> Option<String> {
+            value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+        }
+        self.fee_address = blank_to_none(self.fee_address);
+        self.site_url = blank_to_none(self.site_url);
+        self.pool_tag = blank_to_none(self.pool_tag);
+        self.wallet_passphrase = self.wallet_passphrase.filter(|v| !v.is_empty());
+        self.rpc_cookie = self.rpc_cookie.filter(|p| !p.as_os_str().is_empty());
+        self.fee_address_file = self.fee_address_file.filter(|p| !p.as_os_str().is_empty());
+        self
+    }
+
     pub fn worker_idle_timeout(&self) -> Duration {
         Duration::from_secs(self.worker_idle_secs.max(1))
     }
