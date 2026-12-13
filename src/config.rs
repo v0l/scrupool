@@ -35,6 +35,10 @@ pub struct PoolConfig {
     #[arg(long, env = "SCRUPLE_POOL_NAME", default_value = "Scruple Pool")]
     pub pool_name: String,
 
+    /// Pool tag written into each block's coinbase as a 1 grain output (ASCII, up to 32 bytes)
+    #[arg(long, env = "SCRUPLE_POOL_TAG")]
+    pub pool_tag: Option<String>,
+
     /// Pool fee in basis points (`100` = 1.00%, max `5000` = 50%)
     #[arg(long, env = "SCRUPLE_POOL_FEE_BPS", default_value_t = 0)]
     pub fee_bps: u16,
