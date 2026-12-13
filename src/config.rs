@@ -39,10 +39,6 @@ pub struct PoolConfig {
     #[arg(long, env = "SCRUPLE_POOL_SITE_URL")]
     pub site_url: Option<String>,
 
-    /// Pool tag written into each block's coinbase as a 1 grain output (ASCII, up to 32 bytes)
-    #[arg(long, env = "SCRUPLE_POOL_TAG")]
-    pub pool_tag: Option<String>,
-
     /// Pool fee in basis points (`100` = 1.00%, max `5000` = 50%)
     #[arg(long, env = "SCRUPLE_POOL_FEE_BPS", default_value_t = 0)]
     pub fee_bps: u16,
@@ -118,7 +114,6 @@ impl PoolConfig {
         }
         self.fee_address = blank_to_none(self.fee_address);
         self.site_url = blank_to_none(self.site_url);
-        self.pool_tag = blank_to_none(self.pool_tag);
         self.wallet_passphrase = self.wallet_passphrase.filter(|v| !v.is_empty());
         self.rpc_cookie = self.rpc_cookie.filter(|p| !p.as_os_str().is_empty());
         self.fee_address_file = self.fee_address_file.filter(|p| !p.as_os_str().is_empty());

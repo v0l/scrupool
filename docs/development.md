@@ -30,12 +30,12 @@ cargo test --release
 
 | Target | Covers |
 |---|---|
-| unit tests in `src/` | ledger, PPLNS split, earnings, hashrate maths, fee allocation, pool tag, dashboard serving helpers |
+| unit tests in `src/` | ledger, PPLNS split, earnings, hashrate maths, fee allocation, dashboard serving helpers |
 | `tests/payout_settlement.rs` | settlement and payouts against a real in process devnet node, including crash recovery and orphaned blocks |
 | `tests/site.rs` | the dashboard served through the real router, with placeholders filled, caching and 404s |
 | `tests/pool_roundtrip.rs` | a real pool miner mining devnet blocks through the pool, then maturity and a payout |
 
-The test `end_to_end_pool_mining_maturity_and_fee_batch_payout` in `pool_roundtrip.rs` currently fails on a share count check after the pool tag check passes. Cargo stops at the first failing target, so run the others with:
+The test `end_to_end_pool_mining_maturity_and_fee_batch_payout` in `pool_roundtrip.rs` currently fails on a share count check. Cargo stops at the first failing target, so run the others with:
 
 ```bash
 cargo test --release --lib --test payout_settlement --test site

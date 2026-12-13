@@ -13,14 +13,13 @@ scrupool is one binary built from a library crate (`src/lib.rs`) and a small `ma
 | `payouts.rs` | The settlement cycle: reconcile unfinished payouts, settle or orphan matured blocks, pick eligible miners, build and sign the batch transaction, record it, broadcast it. Also the transaction fee allocation across recipients. |
 | `http.rs` | The axum router and the miner WebSocket session. API handlers are thin wrappers over coordinator methods. |
 | `web.rs` | Serves the embedded dashboard: file lookup, SPA fallback, cache headers, and replacing the site URL and name placeholders. |
-| `pooltag.rs` | Writes and reads the pool tag output in a block's coinbase. |
 | `lib.rs` | Declares the modules. |
 
 `build.rs` creates a placeholder `web/dist/index.html` when the dashboard has not been built, so the embed always has a folder to read.
 
 ## Data flow
 
-1. The template loop asks the node for `get_block_template` when the chain tip changes or the template is stale. The coordinator adds the pool tag, keeps the job, and broadcasts it to every worker session.
+1. The template loop asks the node for `get_block_template` when the chain tip changes or the template is stale. The coordinator keeps the job, and broadcasts it to every worker session.
 2. A worker sends `submit` with a nonce. The coordinator checks the nonce is inside the worker's slice, the job is current, the nonce was not used before, and runs RandomX to verify the hash. The share is credited at the worker's difficulty.
 3. If the hash also meets the network target, the block goes to the node with `submit_block`, and the ledger records the block with its PPLNS weights.
 4. The payout loop settles blocks that reached maturity, then pays miners above the minimum.
