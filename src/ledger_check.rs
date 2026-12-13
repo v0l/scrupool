@@ -77,7 +77,7 @@ pub fn check_blocks(
                     plan.iter().map(|r| r.recoverable).sum(),
                 )
             } else if credited_now {
-                (blk.reward_grains, blk.reward_grains)
+                (blk.reward_grains, 0)
             } else {
                 (0, 0)
             };
@@ -89,7 +89,11 @@ pub fn check_blocks(
                 chain,
                 credited_grains: credited,
                 recoverable_grains: recoverable,
-                paid_grains: credited - recoverable,
+                paid_grains: if chain == ChainMatch::Replaced {
+                    credited - recoverable
+                } else {
+                    0
+                },
             }
         })
         .collect()
