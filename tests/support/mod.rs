@@ -52,6 +52,7 @@ pub struct FakeNodeState {
     pub submitted_at: Vec<Instant>,
     pub last_template_at: Option<Instant>,
     pub accept_blocks: bool,
+    pub on_submit: Option<Box<dyn Fn() + Send>>,
 }
 
 pub struct FakeNode {
@@ -77,6 +78,7 @@ impl FakeNode {
             submitted_at: Vec::new(),
             last_template_at: None,
             accept_blocks: true,
+            on_submit: None,
         }));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap().to_string();
@@ -235,6 +237,9 @@ fn respond(
         }
         "submit_block" => {
             s.submitted_at.push(Instant::now());
+            if let Some(hook) = s.on_submit.as_ref() {
+                hook();
+            }
             let raw = hex::decode(params["block_hex"].as_str().unwrap_or("")).unwrap_or_default();
             let block = Block::from_bytes(&raw).ok();
             let hash = block

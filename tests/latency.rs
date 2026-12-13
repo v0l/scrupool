@@ -351,7 +351,7 @@ async fn bench_block_found() {
         }
     }
     let rows = vec![
-        row("share received to submit_block sent (incl. hash and ledger share write)", &mut until_submit),
+        row("share received to submit_block sent", &mut until_submit),
         row("submit_block RPC to the fake node", &mut submit_rpc),
         row("share received to ack ready on a block (incl. found block record, address rotation, new template)", &mut total),
     ];

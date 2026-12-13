@@ -1320,6 +1320,26 @@ impl PoolCoordinator {
             .and_then(|t| t.coinbase_height)
             .unwrap_or(0);
 
+        let block_candidate =
+            !is_superseded && hash_meets_target(&hash, header.target_bits).unwrap_or(false);
+        let mut full_block = block_snapshot;
+        full_block.header.nonce = nonce;
+        let block_submission = if block_candidate {
+            let raw_hex = hex::encode(full_block.to_bytes());
+            times.until_block_submit = Some(started.elapsed());
+            let submit_started = Instant::now();
+            let submitted = self
+                .node_rpc_call("submit_block", serde_json::json!({ "block_hex": raw_hex }))
+                .await;
+            times.block_submit_rpc = submit_started.elapsed();
+            if let Err(e) = &submitted {
+                eprintln!("[pool] block candidate rejected at height {block_height}: {e}");
+            }
+            submitted.ok()
+        } else {
+            None
+        };
+
         // 3. Persist valid share & adapt worker VarDiff.
         let record_share = || {
             self.ledger.record_accepted_share(
@@ -1338,6 +1358,13 @@ impl PoolCoordinator {
         times.ledger_commit = ledger_started.elapsed();
         let acct = match recorded {
             Ok(acct) => acct,
+            Err(e) if block_submission.is_some() => {
+                eprintln!(
+                    "[pool] CRITICAL failed to record the winning share for {}: {e}; recording its block anyway",
+                    worker.address
+                );
+                MinerAccount::default()
+            }
             Err(e) => {
                 eprintln!("[pool] failed to record accepted share for {}: {e}", worker.address);
                 return ShareSubmitOutcome {
@@ -1399,79 +1426,65 @@ impl PoolCoordinator {
             (nd, guard.pool_round_work)
         };
 
-        // 4. Did this share ALSO beat the full network block target? Submit immediately!
+        // 4. Record a block the node accepted.
         let mut block_found = false;
-        if !is_superseded && hash_meets_target(&hash, header.target_bits).unwrap_or(false) {
-            let mut full_block = block_snapshot;
-            full_block.header.nonce = nonce;
-            let raw_hex = hex::encode(full_block.to_bytes());
+        if let Some(resp) = block_submission {
             let expected_work = work_from_bits(header.target_bits)
                 .map(|u| u256_to_f64(&u).round().clamp(1.0, u64::MAX as f64) as u64)
                 .unwrap_or(0);
-            times.until_block_submit = Some(started.elapsed());
-            let submit_started = Instant::now();
-            let submitted = self
-                .node_rpc_call("submit_block", serde_json::json!({ "block_hex": raw_hex }))
-                .await;
-            times.block_submit_rpc = submit_started.elapsed();
-            match submitted {
-                Ok(resp) => {
-                    let h_accepted = resp["height"].as_u64().unwrap_or(block_height);
-                    let bhash = resp["hash"]
-                        .as_str()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| hex::encode(full_block.header.block_hash()));
-                    let reward = full_block
-                        .transactions
-                        .first()
-                        .and_then(|tx| tx.outputs.first())
-                        .map(|o| o.amount)
-                        .unwrap_or(BLOCK_REWARD);
+            {
+                let h_accepted = resp["height"].as_u64().unwrap_or(block_height);
+                let bhash = resp["hash"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| hex::encode(full_block.header.block_hash()));
+                let reward = full_block
+                    .transactions
+                    .first()
+                    .and_then(|tx| tx.outputs.first())
+                    .map(|o| o.amount)
+                    .unwrap_or(BLOCK_REWARD);
 
-                    let window_work = self.config.pplns_window_work(expected_work);
-                    let mut recorded = false;
-                    for _ in 0..3 {
-                        match self.ledger.record_found_block(
-                            h_accepted,
-                            &bhash,
-                            reward,
-                            &worker.address,
-                            &worker.worker_name,
-                            now_secs,
-                            self.config.pplns_shares,
-                            window_work,
-                            round_work_snap,
-                            expected_work,
-                            self.config.fee_bps,
-                        ) {
-                            Ok(_) => {
-                                recorded = true;
-                                break;
-                            }
-                            Err(e) => eprintln!(
-                                "[pool] CRITICAL failed to record found block {bhash} at {h_accepted}: {e}"
-                            ),
+                let window_work = self.config.pplns_window_work(expected_work);
+                let mut recorded = false;
+                for _ in 0..3 {
+                    match self.ledger.record_found_block(
+                        h_accepted,
+                        &bhash,
+                        reward,
+                        &worker.address,
+                        &worker.worker_name,
+                        now_secs,
+                        self.config.pplns_shares,
+                        window_work,
+                        round_work_snap,
+                        expected_work,
+                        self.config.fee_bps,
+                    ) {
+                        Ok(_) => {
+                            recorded = true;
+                            break;
                         }
+                        Err(e) => eprintln!(
+                            "[pool] CRITICAL failed to record found block {bhash} at {h_accepted}: {e}"
+                        ),
                     }
-                    if !recorded {
-                        eprintln!(
-                            "[pool] CRITICAL block {bhash} at height {h_accepted} was accepted by the node but is NOT in the ledger; credit it manually"
-                        );
-                    }
-                    {
-                        let mut guard = self.inner.lock().unwrap();
-                        guard.pool_round_shares = 0;
-                        guard.pool_round_work = 0;
-                    }
-                    block_found = true;
+                }
+                if !recorded {
+                    eprintln!(
+                        "[pool] CRITICAL block {bhash} at height {h_accepted} was accepted by the node but is NOT in the ledger; credit it manually"
+                    );
+                }
+                {
+                    let mut guard = self.inner.lock().unwrap();
+                    guard.pool_round_shares = 0;
+                    guard.pool_round_work = 0;
+                }
+                block_found = true;
 
-                    // Rotate pool wallet receive address after accepted block.
-                    let _ = self.rotate_pool_address().await;
-                    let _ = self.refresh_template(true).await;
-                }
-                Err(e) => {
-                    eprintln!("[pool] block candidate rejected at height {block_height}: {e}");
-                }
+                // Rotate pool wallet receive address after accepted block.
+                let _ = self.rotate_pool_address().await;
+                let _ = self.refresh_template(true).await;
             }
         }
 

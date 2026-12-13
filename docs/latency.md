@@ -201,3 +201,14 @@ The pool told miner sessions about new jobs on a `broadcast::channel(64)` that c
 `lagging_miner_gets_the_latest_job_exactly_once` (in `tests/job_feed.rs`) reproduces it. It holds the one verifier engine so the miner's session is stuck in a submit, publishes 100 templates with 10 tip changes, then releases the engine. Before the fix it failed with "got it 64 times among 65 frames". Now the coordinator publishes on a `watch` channel holding the latest job as an `Arc<BlockTemplateJob>` and a counter of clean jobs. A session that wakes up reads only the newest value, sends that job once, and marks it clean if the counter moved since its last send. It never replays superseded jobs, and it no longer takes the coordinator lock to read the job. The first job on connect also comes from the feed, after subscribing, so a job published during the handshake cannot be missed. `forced_refresh_and_tip_change_reach_the_miner_as_clean_jobs` covers the normal path.
 
 A slow miner only blocks its own session task: the send happens inside that session's `select!` loop and holds no shared lock. Fanout cost is unchanged within noise: template served to the last of 1000 miners holding it took 14 to 20 ms in three runs after, 13 to 16 ms before.
+
+### Found block goes to the node before the bookkeeping
+
+A winning share waited for its ledger write (1.7 ms alone, up to 17.8 ms p50 under 16 concurrent submitters) and the vardiff update before `submit_block` went out. Now `submit_block` is sent right after the hash check. The share is then written and the found block recorded in the same order as before, so the PPLNS snapshot in `record_found_block` still includes the winning share. If the winning share's ledger write fails after the node accepted the block, the block is still recorded (before, a failed share write returned early and lost the block record too). `found_block_reaches_the_node_before_the_share_is_written` (in `tests/block_submit.rs`) failed before the change: the ledger already held the winning share when the fake node saw `submit_block`.
+
+| measurement | before p50 | before p99 | after p50 | after p99 |
+|---|---|---|---|---|
+| share received to `submit_block` sent | 28.89 | 32.03 | 25.94 | 27.50 |
+| share received to ack ready on a block | 51.98 | 62.42 | 49.78 | 70.37 |
+
+What is left before the submit is the RandomX light hash (about 24 ms). The ack on a block still waits for the found block record, the pool address rotation (a `seen_addresses` RPC) and a fresh template (a `get_block_template` RPC), so the new job reaches miners straight after the block. Against a stock node those two RPCs cost about 25 ms each.
