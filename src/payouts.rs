@@ -197,6 +197,26 @@ fn build_payout_tx(
     Ok(res)
 }
 
+pub const RECHECK_BLOCKS_AFTER_MATURITY: u64 = 288;
+
+pub async fn active_chain_hash(
+    coord: &Arc<PoolCoordinator>,
+    height: u64,
+) -> Result<Option<String>, String> {
+    let resp = coord
+        .node_rpc_call(
+            "get_headers",
+            serde_json::json!({ "from_height": height, "count": 1 }),
+        )
+        .await?;
+    Ok(resp["headers"]
+        .as_array()
+        .and_then(|arr| arr.first())
+        .filter(|h| h["height"].as_u64().is_none_or(|got| got == height))
+        .and_then(|h| h["hash"].as_str())
+        .map(str::to_owned))
+}
+
 /// Settle matured blocks (confirming on-chain hash vs orphan) and broadcast multi-output payouts
 /// to miners exceeding `min_payout_grains`.
 pub async fn run_settlement_cycle(coord: &Arc<PoolCoordinator>) -> Result<(), String> {
@@ -208,31 +228,35 @@ pub async fn run_settlement_cycle(coord: &Arc<PoolCoordinator>) -> Result<(), St
         serde_json::from_value(info_val).map_err(|e| format!("bad ChainInfo: {e}"))?;
 
     let fee_addr = coord.active_fee_address();
-    let immature = coord
+    let maturity = coord.params.coinbase_maturity;
+    let watched = coord
         .ledger
         .list_blocks()
         .map_err(|e| e.to_string())?
         .into_iter()
-        .filter(|b| b.status == BlockStatus::Immature && !b.settled)
+        .filter(|b| match b.status {
+            BlockStatus::Immature => !b.settled,
+            BlockStatus::Confirmed => {
+                b.settled
+                    && info.height
+                        < b.height
+                            .saturating_add(maturity)
+                            .saturating_add(RECHECK_BLOCKS_AFTER_MATURITY)
+            }
+            BlockStatus::Orphaned => false,
+        })
         .collect::<Vec<_>>();
 
-    for blk in immature {
-        if info.height < blk.height.saturating_add(coord.params.coinbase_maturity) {
+    for blk in watched {
+        let Some(on_chain) = active_chain_hash(coord, blk.height).await? else {
             continue;
-        }
-        let hdr_resp = coord
-            .node_rpc_call(
-                "get_headers",
-                serde_json::json!({ "from_height": blk.height, "count": 1 }),
-            )
-            .await?;
-        let on_chain_hash = hdr_resp["headers"]
-            .as_array()
-            .and_then(|arr| arr.first())
-            .and_then(|h| h["hash"].as_str());
-
-        match on_chain_hash {
-            Some(ch) if ch.eq_ignore_ascii_case(&blk.hash_hex) => {
+        };
+        let on_active_chain = on_chain.eq_ignore_ascii_case(&blk.hash_hex);
+        match (blk.status, on_active_chain) {
+            (BlockStatus::Immature, true) => {
+                if info.height < blk.height.saturating_add(maturity) {
+                    continue;
+                }
                 coord
                     .ledger
                     .settle_confirmed_block(
@@ -249,9 +273,9 @@ pub async fn run_settlement_cycle(coord: &Arc<PoolCoordinator>) -> Result<(), St
                     fee_addr.as_deref().unwrap_or("none")
                 );
             }
-            Some(other) => {
+            (BlockStatus::Immature, false) => {
                 eprintln!(
-                    "[payouts] block #{} orphaned ({} != {other})",
+                    "[payouts] block #{} orphaned ({} != {on_chain})",
                     blk.height, blk.hash_hex
                 );
                 coord
@@ -259,7 +283,17 @@ pub async fn run_settlement_cycle(coord: &Arc<PoolCoordinator>) -> Result<(), St
                     .mark_block_orphaned(blk.height, &blk.hash_hex)
                     .map_err(|e| e.to_string())?;
             }
-            None => {}
+            (BlockStatus::Confirmed, false) => {
+                let unrecovered = coord
+                    .ledger
+                    .revoke_settled_block(blk.height, &blk.hash_hex, fee_addr.as_deref())
+                    .map_err(|e| e.to_string())?;
+                eprintln!(
+                    "[payouts] confirmed block #{} left the active chain ({} != {on_chain}), unrecovered {unrecovered} grains",
+                    blk.height, blk.hash_hex
+                );
+            }
+            _ => {}
         }
     }
 
