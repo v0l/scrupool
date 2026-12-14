@@ -45,6 +45,54 @@ pub fn template_poll_wait(configured: Duration, last_poll: Duration, failures_in
     backoff.min(TEMPLATE_RETRY_CAP.max(configured))
 }
 
+pub const LONG_POLL_REPROBE: Duration = Duration::from_secs(300);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum LongPoll {
+    #[default]
+    Unknown,
+    Supported,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pace {
+    Immediate,
+    Paced,
+}
+
+#[derive(Debug, Default)]
+struct PollerState {
+    long_poll: LongPoll,
+    known_tip: Option<String>,
+    applied_timeout_ms: Option<u64>,
+    unsupported_since: Option<Instant>,
+    logged_unsupported: bool,
+}
+
+struct StepDone {
+    work: Duration,
+    pace: Pace,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum WaitTipError {
+    Unsupported,
+    UnknownTip,
+    Other,
+}
+
+fn classify_wait_tip_error(error: &str) -> WaitTipError {
+    let lower = error.to_ascii_lowercase();
+    if lower.contains("unknown tip_hash") {
+        WaitTipError::UnknownTip
+    } else if lower.contains("unknown rpc method") || lower.contains("unknown method") {
+        WaitTipError::Unsupported
+    } else {
+        WaitTipError::Other
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct BlockTemplateJob {
     pub job_id: String,
@@ -1011,27 +1059,106 @@ impl PoolCoordinator {
     pub async fn run_template_poller(self: Arc<Self>) {
         let configured = self.config.template_poll_interval();
         let mut failures_in_a_row = 0u32;
+        let mut state = PollerState::default();
         loop {
             let started = Instant::now();
-            let polled = self.refresh_template(false).await;
-            failures_in_a_row = if polled.is_ok() { 0 } else { failures_in_a_row.saturating_add(1) };
-            self.record_poll_outcome(&polled, started.elapsed());
-            let wait = template_poll_wait(configured, started.elapsed(), failures_in_a_row);
-            if let Err(e) = polled {
+            let step = self.poll_step(&mut state).await;
+            failures_in_a_row = if step.is_ok() { 0 } else { failures_in_a_row.saturating_add(1) };
+            let (took, pace) = match &step {
+                Ok(done) => (done.work, done.pace),
+                Err(_) => (started.elapsed(), Pace::Paced),
+            };
+            let outcome = step.map(|_| ());
+            self.record_poll_outcome(&outcome, took);
+            if let Err(e) = outcome {
                 if e.contains("unauthorized") || e.contains("missing --rpc-cookie") {
                     let _ = self.reload_cookie_fresh();
                 }
                 eprintln!("[scrupool] template poll: {e}");
             }
-            tokio::time::sleep(wait).await;
+            if pace == Pace::Paced || failures_in_a_row > 0 {
+                tokio::time::sleep(template_poll_wait(configured, took, failures_in_a_row)).await;
+            }
         }
     }
 
-    pub async fn refresh_template(&self, force: bool) -> Result<(), String> {
-        let info_val = self.node_rpc_call("info", serde_json::json!({})).await?;
-        let info: ChainInfo =
-            serde_json::from_value(info_val).map_err(|e| format!("bad ChainInfo: {e}"))?;
+    async fn poll_step(&self, state: &mut PollerState) -> Result<StepDone, String> {
+        if state.long_poll == LongPoll::Unsupported
+            && state.unsupported_since.is_some_and(|t| t.elapsed() >= LONG_POLL_REPROBE)
+        {
+            state.long_poll = LongPoll::Unknown;
+        }
+        let Some(tip) = state
+            .known_tip
+            .clone()
+            .filter(|_| state.long_poll != LongPoll::Unsupported)
+        else {
+            return self.info_step(state).await;
+        };
+        let mut params = serde_json::json!({ "tip_hash": tip });
+        if let Some(ms) = state.applied_timeout_ms {
+            params["timeout_ms"] = ms.into();
+        }
+        let reply = match self.node_rpc_call("wait_tip", params).await {
+            Ok(v) => v,
+            Err(e) => {
+                return match classify_wait_tip_error(&e) {
+                    WaitTipError::Unsupported => {
+                        state.long_poll = LongPoll::Unsupported;
+                        state.unsupported_since = Some(Instant::now());
+                        if !state.logged_unsupported {
+                            state.logged_unsupported = true;
+                            eprintln!("[scrupool] node has no wait_tip ({e}), falling back to timed info polling");
+                        }
+                        self.info_step(state).await
+                    }
+                    WaitTipError::UnknownTip => {
+                        state.known_tip = None;
+                        self.info_step(state).await
+                    }
+                    WaitTipError::Other => Err(e),
+                };
+            }
+        };
+        let work_started = Instant::now();
+        let info: ChainInfo = serde_json::from_value(reply.clone())
+            .map_err(|e| format!("bad wait_tip reply: {e}"))?;
+        let applied = reply.get("timeout_ms_applied").and_then(|v| v.as_u64());
+        let waited = reply.get("waited_ms").and_then(|v| v.as_u64()).unwrap_or(0);
+        let changed = reply.get("changed").and_then(|v| v.as_bool()).unwrap_or(true);
+        state.long_poll = LongPoll::Supported;
+        state.applied_timeout_ms = applied;
+        self.apply_chain_info(&info, false).await?;
+        state.known_tip = Some(info.tip_hash);
+        let returned_early = !changed && applied.is_some_and(|a| waited < a);
+        Ok(StepDone {
+            work: work_started.elapsed(),
+            pace: if returned_early { Pace::Paced } else { Pace::Immediate },
+        })
+    }
 
+    async fn info_step(&self, state: &mut PollerState) -> Result<StepDone, String> {
+        let started = Instant::now();
+        let info = self.fetch_chain_info().await?;
+        self.apply_chain_info(&info, false).await?;
+        state.known_tip = Some(info.tip_hash);
+        Ok(StepDone {
+            work: started.elapsed(),
+            pace: if state.long_poll == LongPoll::Unsupported { Pace::Paced } else { Pace::Immediate },
+        })
+    }
+
+    async fn fetch_chain_info(&self) -> Result<ChainInfo, String> {
+        let info_val = self.node_rpc_call("info", serde_json::json!({})).await?;
+        serde_json::from_value(info_val).map_err(|e| format!("bad ChainInfo: {e}"))
+    }
+
+    pub async fn refresh_template(&self, force: bool) -> Result<(), String> {
+        let info = self.fetch_chain_info().await?;
+        self.apply_chain_info(&info, force).await
+    }
+
+    async fn apply_chain_info(&self, info: &ChainInfo, force: bool) -> Result<(), String> {
         let (prev_changed, stale_age, need_headers, need_mempool, due_sample) = {
             let mut guard = self.inner.lock().unwrap();
             let reward_gr = if info.block_reward > 0 {
@@ -2147,6 +2274,17 @@ mod tests {
         assert_eq!(template_poll_wait(ms(5000), ms(25), 3), ms(5000));
         let fast_node_cycle = template_poll_wait(ms(0), fast_node, 0) + fast_node;
         assert!(Duration::from_secs(1).as_secs_f64() / fast_node_cycle.as_secs_f64() <= 40.0);
+    }
+
+    #[test]
+    fn wait_tip_errors_are_told_apart() {
+        assert_eq!(classify_wait_tip_error("unknown RPC method: wait_tip"), WaitTipError::Unsupported);
+        assert_eq!(
+            classify_wait_tip_error("unknown tip_hash: no such block header on this node"),
+            WaitTipError::UnknownTip
+        );
+        assert_eq!(classify_wait_tip_error("node is shutting down"), WaitTipError::Other);
+        assert_eq!(classify_wait_tip_error("connect refused"), WaitTipError::Other);
     }
 
     #[test]
