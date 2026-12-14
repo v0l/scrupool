@@ -502,13 +502,16 @@ pub fn aggregate_rates(
         .enumerate()
         .filter_map(|(i, s)| {
             let window_start = first + i as u64 * window;
+            let settled = window.min(HISTORY_STEP_SECS);
             let elapsed = now.saturating_sub(window_start).min(window);
-            if elapsed < window.min(HISTORY_STEP_SECS) {
+            let has_data = s.accepted > 0 || s.rejected > 0 || s.work > 0;
+            if elapsed < settled && !has_data {
                 return None;
             }
+            let elapsed = elapsed.max(settled);
             Some(RatePoint {
                 timestamp: window_start,
-                hps: s.work / elapsed,
+                hps: s.work.div_ceil(elapsed),
                 accepted: u64::from(s.accepted),
                 rejected: u64::from(s.rejected),
             })
@@ -1540,15 +1543,19 @@ mod tests {
         assert_eq!(points[0].hps, 9000 / 600);
         assert_eq!(points[0].accepted, 9);
         assert_eq!(points[1].timestamp, 600);
-        assert_eq!(points[1].hps, 3000 / 599);
+        assert_eq!(points[1].hps, 3000_u64.div_ceil(599));
     }
 
     #[test]
     fn aggregate_rates_skips_a_window_that_has_barely_started() {
         let b = WorkBucket { work: 9000, accepted: 3, rejected: 0 };
         let points = aggregate_rates(&[(0, b), (300, b)], 0, 340, 300);
-        assert_eq!(points.len(), 1);
+        assert_eq!(points.len(), 2);
         assert_eq!(points[0].timestamp, 0);
+        assert_eq!(points[1].accepted, 3);
+        assert_eq!(points[1].hps, 9000 / 300);
+        let idle = aggregate_rates(&[(0, b)], 0, 340, 300);
+        assert_eq!(idle.len(), 1);
         let later = aggregate_rates(&[(0, b), (300, b)], 0, 640, 300);
         assert_eq!(later.len(), 2);
         assert_eq!(later[1].hps, 9000 / 300);

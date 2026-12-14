@@ -9,8 +9,6 @@ cargo test --release --lib --test payout_settlement --test site --test job_feed 
 cd web && bun test && bun run check
 ```
 
-`cargo test --release` also runs `tests/pool_roundtrip.rs`. Its end to end test currently fails on a share count check and stops cargo, so run the targets above to get a clean result. Do not try to fix it as a side effect of other work.
-
 Cargo builds compile RandomX. Run them with a memory cap of several GB.
 
 ## Rules

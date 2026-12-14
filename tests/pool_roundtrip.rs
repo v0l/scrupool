@@ -154,6 +154,11 @@ async fn end_to_end_pool_mining_maturity_and_fee_batch_payout() {
     stop.store(true, Ordering::SeqCst);
     let mine_stats = miner_thread.join().unwrap().unwrap();
     assert!(mine_stats.accepted_shares >= 3);
+    let settle_deadline = Instant::now() + Duration::from_secs(10);
+    while coord.lookup_miner(&miner_addr).worker_totals.iter().any(|w| w.online) {
+        assert!(Instant::now() < settle_deadline, "worker never went offline");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     let miner_acct = coord.ledger.get_miner(&miner_addr).unwrap().unwrap();
     assert!(
         miner_acct.rejected_shares <= 2,
