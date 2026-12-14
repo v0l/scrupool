@@ -148,7 +148,8 @@ Every setting is a flag or an environment variable. The flag wins.
 | `--payout-interval-secs` | `SCRUPLE_POOL_PAYOUT_INTERVAL_SECS` | `15` | how often maturity and payouts are checked, kept between 1 and 300 |
 | `--payout-cooldown-secs` | `SCRUPLE_POOL_PAYOUT_COOLDOWN_SECS` | `1800` | minimum seconds between batch payout transactions, so payouts batch up instead of paying out right away. 0 disables it, at most 3600. Block maturity and settlement keep running every cycle |
 | `--trusted-proxies` | `SCRUPLE_POOL_TRUSTED_PROXIES` | none | comma separated proxy addresses whose `X-Forwarded-For` is trusted for the per-IP connection cap. Loopback is always trusted. Set this to your reverse proxy's address when it is not on loopback, for example the Docker bridge gateway `172.18.0.1` |
-| `--worker-idle-secs` | `SCRUPLE_POOL_WORKER_IDLE_SECS` | `90` | a worker that sends nothing for this long is dropped |
+| `--keepalive-secs` | `SCRUPLE_POOL_KEEPALIVE_SECS` | `15` | the pool sends each worker a WebSocket ping this often, kept between 1 and 60 |
+| `--missed-keepalives` | `SCRUPLE_POOL_MISSED_KEEPALIVES` | `4` | a worker is dropped only after this many keepalive periods, plus the measured round trip, pass with no byte moving in either direction. At least 2 |
 | `--wallet-passphrase` | `SCRUPLE_POOL_WALLET_PASSPHRASE` | none | encrypts `pool-wallet.json` at rest |
 | `--expose-public-miners` | `SCRUPLE_POOL_EXPOSE_PUBLIC_MINERS` | `false` | show shortened addresses, worker names and the fee address on the public API |
 | `--admin-pubkeys` | `SCRUPLE_POOL_ADMIN_PUBKEYS` | none | comma separated hex or npub keys allowed to call the admin API. Empty means the admin routes do not exist. A bad entry stops the start |

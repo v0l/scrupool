@@ -58,6 +58,11 @@ export function OverviewPage({ auto }: { auto: number | null }) {
               rows={d.shares.metrics.rejects_by_reason.filter((r) => r.count > 0).map((r) => [r.reason.replace(/_/g, ' '), r.count])}
               empty="No share has been rejected since the pool started."
             />
+            <Table
+              head={['Disconnect reason', 'Count']}
+              rows={d.shares.metrics.disconnects_by_reason.filter((r) => r.count > 0).map((r) => [r.reason.replace(/_/g, ' '), r.count])}
+              empty="No worker has disconnected since the pool started."
+            />
           </div>
 
           <div class="panel">

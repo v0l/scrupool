@@ -155,6 +155,7 @@ export interface Shares {
     stale_rate: number;
     worker_registrations: number;
     rejects_by_reason: { reason: string; count: number }[];
+    disconnects_by_reason: { reason: string; count: number }[];
     verify_latency: { samples: number; p50_micros: number; p95_micros: number; p99_micros: number };
   };
 }
