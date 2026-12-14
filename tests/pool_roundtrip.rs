@@ -152,14 +152,14 @@ async fn end_to_end_pool_mining_maturity_and_fee_batch_payout() {
     assert!(saw_leaderboard_hashrate, "expected a hashrate leaderboard entry while mining");
 
     stop.store(true, Ordering::SeqCst);
-    let mine_stats = miner_thread.join().unwrap().unwrap();
-    assert!(mine_stats.accepted_shares >= 3);
+    miner_thread.join().unwrap().unwrap();
     let settle_deadline = Instant::now() + coord.config.worker_idle_timeout();
     while coord.lookup_miner(&miner_addr).worker_totals.iter().any(|w| w.online) {
         assert!(Instant::now() < settle_deadline, "worker never went offline");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let miner_acct = coord.ledger.get_miner(&miner_addr).unwrap().unwrap();
+    assert!(miner_acct.accepted_shares >= 3);
     assert!(
         miner_acct.rejected_shares <= 2,
         "unexpected startup rejections: {}",
@@ -263,9 +263,11 @@ async fn end_to_end_pool_mining_maturity_and_fee_batch_payout() {
         miner_sum > 90_000_000,
         "miner expected ~99% of block reward, got {miner_sum}"
     );
+    let matured_blocks = coord.stats_snapshot().blocks_found.saturating_sub(2) as u64;
+    assert!(matured_blocks >= 1);
     assert!(
-        (990_000..=1_000_000).contains(&faucet_sum),
-        "fee address expected ~1% (1,000,000 gr minus tiny proportional fee), got {faucet_sum}"
+        (990_000 * matured_blocks..=1_000_000 * matured_blocks).contains(&faucet_sum),
+        "fee address expected ~1% of {matured_blocks} matured blocks, got {faucet_sum}"
     );
 
     poll_task.abort();

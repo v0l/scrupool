@@ -476,17 +476,17 @@ struct MinerSeries {
     peak: u64,
 }
 
-fn peak_rate(buckets: &[(u64, WorkBucket)], start: u64, now: u64) -> u64 {
-    aggregate_rates(buckets, start, now, PEAK_WINDOW_SECS)
+fn peak_rate(buckets: &[(u64, WorkBucket)], start: u64, now: u64, min_span_secs: u64) -> u64 {
+    aggregate_rates(buckets, start, now, PEAK_WINDOW_SECS, min_span_secs)
         .into_iter()
         .map(|p| p.hps)
         .max()
         .unwrap_or(0)
 }
 
-fn sparkline_points(buckets: &[(u64, WorkBucket)], start: u64, now: u64) -> Vec<u64> {
+fn sparkline_points(buckets: &[(u64, WorkBucket)], start: u64, now: u64, min_span_secs: u64) -> Vec<u64> {
     let window = aligned_window(now.saturating_sub(start), SPARKLINE_POINTS);
-    aggregate_rates(buckets, start, now, window)
+    aggregate_rates(buckets, start, now, window, min_span_secs)
         .into_iter()
         .map(|p| p.hps)
         .collect()
@@ -1699,6 +1699,7 @@ impl PoolCoordinator {
             }
         }
         let start = now.saturating_sub(SPARKLINE_RANGE_SECS);
+        let min_span = self.controls.target_share_secs();
         let map: HashMap<String, MinerSeries> = miners
             .iter()
             .map(|m| {
@@ -1706,8 +1707,8 @@ impl PoolCoordinator {
                 let all: Vec<Vec<(u64, WorkBucket)>> = per_worker.values().cloned().collect();
                 let merged = sum_buckets(&all);
                 let series = MinerSeries {
-                    points: sparkline_points(&merged, start, now),
-                    peak: peak_rate(&merged, start, now),
+                    points: sparkline_points(&merged, start, now, min_span),
+                    peak: peak_rate(&merged, start, now, min_span),
                 };
                 (m.address.clone(), series)
             })
@@ -1724,6 +1725,7 @@ impl PoolCoordinator {
     ) -> Option<MinerHistoryResponse> {
         let canon = canonicalize_pool_address(address, self.config.network).ok()?;
         let now = now_unix_secs();
+        let min_span = self.controls.target_share_secs();
         let per_worker = self
             .ledger
             .worker_work_since(&canon, now.saturating_sub(range_secs))
@@ -1731,12 +1733,12 @@ impl PoolCoordinator {
         let start = series_start(&per_worker, now.saturating_sub(range_secs), now);
         let window = aligned_window(now.saturating_sub(start), max_points);
         let all: Vec<Vec<(u64, WorkBucket)>> = per_worker.values().cloned().collect();
-        let miner = aggregate_rates(&sum_buckets(&all), start, now, window);
+        let miner = aggregate_rates(&sum_buckets(&all), start, now, window, min_span);
         let workers = per_worker
             .iter()
             .map(|(name, buckets)| WorkerHistoryDto {
                 worker_name: name.clone(),
-                points: aggregate_rates(buckets, start, now, window),
+                points: aggregate_rates(buckets, start, now, window, min_span),
             })
             .collect();
         Some(MinerHistoryResponse {
@@ -2173,7 +2175,7 @@ mod tests {
         let now = 1_000_000_000u64;
         let start = now - SPARKLINE_RANGE_SECS;
         let recent = vec![(history_bucket(now - 600), WorkBucket { work: 3_000_000, accepted: 1, rejected: 0 })];
-        let points = sparkline_points(&recent, start, now);
+        let points = sparkline_points(&recent, start, now, 30);
         assert!(points.len() >= SPARKLINE_POINTS - 1);
         assert!(points[..points.len() - 3].iter().all(|p| *p == 0));
         assert!(points.iter().any(|p| *p > 0));
@@ -2187,8 +2189,8 @@ mod tests {
         let buckets: Vec<(u64, WorkBucket)> = (0..2)
             .map(|i| (hour + i * 300, WorkBucket { work: 300 * 50_000, accepted: 1, rejected: 0 }))
             .collect();
-        assert_eq!(peak_rate(&buckets, start, now), 50_000);
-        let coarse = sparkline_points(&buckets, start, now);
+        assert_eq!(peak_rate(&buckets, start, now, 30), 50_000);
+        let coarse = sparkline_points(&buckets, start, now, 30);
         assert!(coarse.iter().copied().max().unwrap() < 50_000);
     }
 
