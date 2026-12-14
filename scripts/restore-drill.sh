@@ -22,6 +22,7 @@ export MIN_PAYOUT_GRAINS=1000000
 export INITIAL_SHARE_DIFF=16
 export PAYOUT_INTERVAL_SECS=2
 export ADMIN_PUBKEYS=
+LEGACY_REF="${LEGACY_REF:-6fbc280}"
 
 mkdir -p "$NODE_DATA" "$POOL_DATA"
 : > "$work/empty.env"
@@ -49,7 +50,7 @@ cleanup() {
   status=$?
   docker rm -f "${COMPOSE_PROJECT_NAME}-miner" >/dev/null 2>&1 || true
   compose down -v >/dev/null 2>&1 || true
-  docker rmi "$POOL_IMAGE" "$POOL_IMAGE:prev" "$NODE_IMAGE" >/dev/null 2>&1 || true
+  docker rmi "$POOL_IMAGE" "$POOL_IMAGE:prev" "$POOL_IMAGE:guarded" "$POOL_IMAGE:legacy" "$NODE_IMAGE" >/dev/null 2>&1 || true
   if [ "${KEEP:-0}" = 1 ]; then echo "kept $work"; else rm -rf "$work"; fi
   echo "elapsed $((SECONDS - started))s, exit $status"
 }
@@ -197,6 +198,27 @@ wait_for "pool A healthy after rollback" 60 pool_healthy
 [ "$(docker run --rm --entrypoint scrupool "$POOL_IMAGE" --version)" = "$version_a" ] || die "rollback did not restore image A"
 capture rolledback
 same_summary before rolledback
+
+step "pre-guard rollback: image A stamped the ledger, roll back to the build from $LEGACY_REF that has no schema guard"
+mkdir -p "$work/tree-legacy"
+git archive "$LEGACY_REF" | tar -x -C "$work/tree-legacy"
+grep -q LEDGER_SCHEMA_VERSION "$work/tree-legacy/src/ledger.rs" && die "$LEGACY_REF already has a schema guard"
+docker tag "$POOL_IMAGE" "$POOL_IMAGE:guarded"
+docker build -q -t "$POOL_IMAGE:legacy" "$work/tree-legacy" >/dev/null
+[ "$(docker image inspect -f '{{.Id}}' "$POOL_IMAGE:legacy")" != "$(docker image inspect -f '{{.Id}}' "$POOL_IMAGE:guarded")" ] || die "legacy image equals image A"
+backup "$work/backup-stamped"
+compose stop pool
+docker tag "$POOL_IMAGE:legacy" "$POOL_IMAGE"
+compose up -d --no-build pool
+wait_for "pre-guard pool healthy on a stamped ledger" 60 pool_healthy
+capture preguard
+same_summary before preguard
+compose stop pool
+docker tag "$POOL_IMAGE:guarded" "$POOL_IMAGE"
+compose up -d --no-build pool
+wait_for "guarded pool healthy again" 60 pool_healthy
+capture reguarded
+same_summary before reguarded
 
 step "schema drill: image C moves the ledger schema, rollback to A must refuse to start"
 build_variant c "sed -i 's/^pub const LEDGER_SCHEMA_VERSION: u64 = 1;/pub const LEDGER_SCHEMA_VERSION: u64 = 2;/' \"\$dir/src/ledger.rs\"" > "$work/c.files"

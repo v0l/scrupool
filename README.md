@@ -75,7 +75,7 @@ The `pool` image alone is also usable. It runs as user 10001, keeps state in the
 
 ### Backup, restore and rollback
 
-`scripts/restore-drill.sh` runs every step below against a throwaway devnet stack (temp directories, its own compose project and ports, nothing leaves the machine) and fails on the first mismatch. It needs docker, jq and rsync and takes about five minutes. Set `KEEP=1` to keep its temp directory.
+`scripts/restore-drill.sh` runs every step below against a throwaway devnet stack (temp directories, its own compose project and ports, nothing leaves the machine) and fails on the first mismatch. It needs docker, jq and rsync and takes about six minutes. Set `KEEP=1` to keep its temp directory, and `LEGACY_REF` (default `6fbc280`) to the last commit before the schema guard, which it rolls back to on a ledger the guarded build has stamped.
 
 Back up with the pool stopped, so the ledger file is consistent. Copy the ledger, the wallet and the mnemonic, and keep the mnemonic offline too:
 
