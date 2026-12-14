@@ -737,3 +737,88 @@ fn bench_verifier_engine_pool_vs_shared_verifier() {
         println!("| {threads} | {pool_rate:.0} | {pool_rss:.0} | {shared_rate:.0} | {shared_rss:.0} |");
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn bench_template_external_node() {
+    let rpc = std::env::var("BENCH_NODE_RPC").expect("BENCH_NODE_RPC");
+    let node_dir = std::path::PathBuf::from(std::env::var("BENCH_NODE_DIR").expect("BENCH_NODE_DIR"));
+    let node_bin = std::env::var("BENCH_NODE_BIN").expect("BENCH_NODE_BIN");
+    let dir = temp_dir("lat_ext");
+    let mut cfg = pool_config(&rpc, &dir, &[]);
+    cfg.rpc_cookie = Some(node_dir.join(".cookie"));
+    let pool = start_pool(cfg).await;
+    let poller = tokio::spawn(Arc::clone(&pool.coord).run_template_poller());
+    let (mut miner, _) = FakeMiner::connect(pool.addr, &devnet_address(), "w0").await;
+    let cpu_window = Duration::from_secs(10);
+    let cpu_start = process_cpu();
+    tokio::time::sleep(cpu_window).await;
+    let idle_pool_cpu = process_cpu() - cpu_start;
+    let mut samples = Vec::new();
+    let tip_seen_at = Arc::new(std::sync::Mutex::new((String::new(), Instant::now())));
+    let watcher = {
+        let coord = Arc::clone(&pool.coord);
+        let seen = Arc::clone(&tip_seen_at);
+        tokio::spawn(async move {
+            loop {
+                if let Ok(v) = coord.node_rpc_call("info", serde_json::json!({})).await {
+                    let tip = v["tip_hash"].as_str().unwrap_or("").to_owned();
+                    let mut guard = seen.lock().unwrap();
+                    if guard.0 != tip {
+                        *guard = (tip, Instant::now());
+                    }
+                }
+                tokio::time::sleep(Duration::from_micros(500)).await;
+            }
+        })
+    };
+    for _ in 0..8 {
+        let before = miner.job.job_id.clone();
+        let status = tokio::task::spawn_blocking({
+            let node_bin = node_bin.clone();
+            let rpc = rpc.clone();
+            let node_dir = node_dir.clone();
+            let to = devnet_address();
+            move || {
+                std::process::Command::new(node_bin)
+                    .args(["mine", "--network", "devnet", "--rpc", &rpc, "--data-dir"])
+                    .arg(&node_dir)
+                    .args(["--to", &to, "--blocks", "1", "--threads", "2"])
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+            }
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(status.success());
+        let mut job_at = None;
+        while job_at.is_none() {
+            let msg = tokio::time::timeout(Duration::from_secs(5), read_msg(&mut miner.ws))
+                .await
+                .expect("no job within 5 s of a block")
+                .expect("pool closed");
+            if let Some(j) = job_frame(&msg) {
+                if j.job_id != before {
+                    miner.job = j;
+                    job_at = Some(Instant::now());
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let node_at = tip_seen_at.lock().unwrap().1;
+        samples.push(job_at.unwrap().saturating_duration_since(node_at));
+    }
+    watcher.abort();
+    println!(
+        "pool CPU over {cpu_window:?} idle with a connected miner: {:.2} percent of one core",
+        idle_pool_cpu.as_secs_f64() / cpu_window.as_secs_f64() * 100.0
+    );
+    let pulse = pool.coord.node_and_template_pulse();
+    println!("last poll error: {:?}, last poll ms: {}", pulse.last_poll_error, pulse.last_poll_millis);
+    print_table("Pool against an external node, block mined to job at miner", &[row("external node", &mut samples)]);
+    poller.abort();
+    pool.server.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
