@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod link;
+
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -367,7 +369,11 @@ pub async fn send_msg(ws: &mut Ws, msg: &PoolClientMsg) {
 }
 
 impl FakeMiner {
-    pub async fn connect(pool: SocketAddr, address: &str, worker: &str) -> (FakeMiner, ConnectTimes) {
+    pub async fn connect(
+        pool: SocketAddr,
+        address: &str,
+        worker: &str,
+    ) -> (FakeMiner, ConnectTimes) {
         let started = Instant::now();
         let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{pool}/ws"))
             .await
@@ -492,4 +498,5 @@ pub fn row(label: &str, samples: &mut [Duration]) -> String {
     )
 }
 
-pub const TABLE_HEAD: &str = "| measurement | samples | p50 ms | p95 ms | p99 ms | load |\n|---|---|---|---|---|---|";
+pub const TABLE_HEAD: &str =
+    "| measurement | samples | p50 ms | p95 ms | p99 ms | load |\n|---|---|---|---|---|---|";

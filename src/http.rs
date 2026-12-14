@@ -233,6 +233,25 @@ async fn send_json_live(ws: &mut WebSocket, watch: &mut LinkWatch, msg: &PoolSer
     send_live(ws, watch, Message::Text(txt.into())).await
 }
 
+async fn keep_alive_while<F: std::future::Future>(
+    ws: &mut WebSocket,
+    watch: &mut LinkWatch,
+    keepalive: &mut tokio::time::Interval,
+    ping_sent_at: &mut Option<tokio::time::Instant>,
+    work: F,
+) -> Result<F::Output, SessionEnd> {
+    tokio::pin!(work);
+    loop {
+        tokio::select! {
+            out = &mut work => return Ok(out),
+            _ = keepalive.tick() => {
+                send_live(ws, watch, Message::Ping(Vec::new().into())).await?;
+                ping_sent_at.get_or_insert_with(tokio::time::Instant::now);
+            }
+        }
+    }
+}
+
 async fn handle_worker_socket(
     mut ws: WebSocket,
     coord: Arc<PoolCoordinator>,
@@ -442,7 +461,11 @@ async fn handle_worker_socket(
                                 }
                             }
                             PoolClientMsg::Submit { req_id, job_id, nonce, hash_hex: _, reported_hps } => {
-                                let out = coord.handle_submit_share(&worker_id, &job_id, nonce, reported_hps).await;
+                                let verify = coord.handle_submit_share(&worker_id, &job_id, nonce, reported_hps);
+                                let out = match keep_alive_while(&mut ws, &mut watch, &mut keepalive, &mut ping_sent_at, verify).await {
+                                    Ok(out) => out,
+                                    Err(end) => break end,
+                                };
                                 let ack = PoolServerMsg::ShareAck {
                                     req_id,
                                     accepted: out.accepted,

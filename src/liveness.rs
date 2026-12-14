@@ -241,7 +241,6 @@ struct Moved {
     app_read: u64,
     kernel_received: u64,
     kernel_acked: u64,
-    unread_waiting: bool,
 }
 
 pub fn idle_limit(keepalive: Duration, missed_keepalives: u32, round_trip: Duration) -> Duration {
@@ -294,9 +293,6 @@ impl LinkWatch {
             if self.path == PeerPath::Direct {
                 moved.kernel_acked = k.bytes_acked;
             }
-            if k.bytes_received > moved.app_read {
-                moved.unread_waiting = true;
-            }
         }
         moved
     }
@@ -304,7 +300,7 @@ impl LinkWatch {
     pub fn observe(&mut self) {
         let now = Instant::now();
         let current = self.sample();
-        if current != self.last || current.unread_waiting {
+        if current != self.last {
             self.last = current;
             self.last_moved_at = now;
         }
@@ -494,13 +490,6 @@ mod tests {
         watch.observe();
         assert!(watch.last_moved_at > before);
         assert_eq!(server.link().bytes_read(), 0);
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        let still = watch.last_moved_at;
-        watch.observe();
-        assert!(
-            watch.last_moved_at > still,
-            "unread bytes keep a busy session alive"
-        );
     }
 
     #[cfg(target_os = "linux")]
