@@ -1,4 +1,18 @@
-import { authEventTemplate, authorizationHeader, needsPayload, sha256Hex, type Nip07Signer } from './nip98';
+import {
+  authEventTemplate,
+  authorizationHeader,
+  clearNsec,
+  needsPayload,
+  nsecToHex,
+  schnorrSign,
+  secretKeyPublicHex,
+  sha256Hex,
+  storedNsec,
+  storeNsec,
+  type Nip07Signer,
+  type SignedEvent,
+  type UnsignedEvent,
+} from './nip98';
 
 export class AdminApiError extends Error {
   constructor(
@@ -9,14 +23,69 @@ export class AdminApiError extends Error {
   }
 }
 
-export function signer(): Nip07Signer | null {
+export function nip07Signer(): Nip07Signer | null {
   const candidate = (window as unknown as { nostr?: Nip07Signer }).nostr;
   return candidate && typeof candidate.signEvent === 'function' ? candidate : null;
 }
 
+function localSigner(nsec: string): Nip07Signer {
+  const secret = Uint8Array.from((nsecToHex(nsec) ?? '').match(/../g)?.map((h) => parseInt(h, 16)) ?? []);
+  if (secret.length !== 32) throw new AdminApiError(0, 'That is not a valid nsec.');
+  const pubkey = secretKeyPublicHex(secret);
+  return {
+    getPublicKey: async () => pubkey,
+    signEvent: async (event: UnsignedEvent): Promise<SignedEvent> => {
+      const serialized = JSON.stringify([0, pubkey, event.created_at, event.kind, event.tags, event.content]);
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(serialized));
+      const id = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+      const sig = await schnorrSign(new Uint8Array(digest), secret);
+      return {
+        ...event,
+        id,
+        pubkey,
+        sig: Array.from(sig, (b) => b.toString(16).padStart(2, '0')).join(''),
+      };
+    },
+  };
+}
+
+let activeSigner: Nip07Signer | null = null;
+let activeNsec: string | null = null;
+
+export function signer(): Nip07Signer | null {
+  const extension = nip07Signer();
+  if (extension) return extension;
+  const nsec = storedNsec();
+  if (nsec && nsec === activeNsec) return activeSigner;
+  if (!nsec) return null;
+  try {
+    activeSigner = localSigner(nsec);
+    activeNsec = nsec;
+    return activeSigner;
+  } catch {
+    return null;
+  }
+}
+
+export function signIn(nsec: string): void {
+  storeNsec(nsec);
+  activeSigner = null;
+  activeNsec = null;
+}
+
+export function signOut(): void {
+  clearNsec();
+  activeSigner = null;
+  activeNsec = null;
+}
+
+export function hasLocalKey(): boolean {
+  return storedNsec() !== null;
+}
+
 export async function adminFetchText(path: string, method = 'GET', body?: object): Promise<string> {
   const nostr = signer();
-  if (!nostr) throw new AdminApiError(0, 'No Nostr signer found. Install a NIP-07 extension and reload.');
+  if (!nostr) throw new AdminApiError(0, 'Not signed in.');
   const text = body === undefined ? '' : JSON.stringify(body);
   const url = `${window.location.origin}${path}`;
   const payload = needsPayload(method) ? await sha256Hex(text) : undefined;

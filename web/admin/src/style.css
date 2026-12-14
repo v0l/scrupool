@@ -63,12 +63,24 @@ code {
 .identity {
   color: var(--muted);
   font-size: 0.9rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 .identity.ok {
   color: var(--ok);
 }
 .identity.bad {
   color: var(--bad);
+}
+.signout {
+  min-height: 32px;
+  padding: 4px 10px;
+  font-size: 0.8rem;
+}
+
+.signin {
+  max-width: 560px;
 }
 
 .live {
