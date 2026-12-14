@@ -56,7 +56,7 @@ pub struct FakeNodeState {
     pub wait_tip_calls: u64,
     pub wait_tip_timeout_ms: u64,
     pub forget_tip_once: bool,
-    pub on_submit: Option<Box<dyn Fn() + Send>>,
+    pub fail_next_calls: u32,    pub on_submit: Option<Box<dyn Fn() + Send>>,
 }
 
 pub struct FakeNode {
@@ -86,6 +86,7 @@ impl FakeNode {
             wait_tip_calls: 0,
             wait_tip_timeout_ms: 300,
             forget_tip_once: false,
+            fail_next_calls: 0,
             on_submit: None,
         }));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -136,6 +137,10 @@ impl FakeNode {
         self.state.lock().unwrap().wait_tip_calls
     }
 
+    pub fn fail_next_calls(&self, n: u32) {
+        self.state.lock().unwrap().fail_next_calls = n;
+    }
+
     pub fn forget_tip_once(&self) {
         self.state.lock().unwrap().forget_tip_once = true;
     }
@@ -183,7 +188,15 @@ async fn serve_one(
     let req: serde_json::Value =
         serde_json::from_slice(&buf[head_end..head_end + content_len]).unwrap_or_default();
     let method = req["method"].as_str().unwrap_or("").to_owned();
-    let reply = if method == "wait_tip" {
+    let mut fail_now = {
+        let mut s = st.lock().unwrap();
+        let fail = s.fail_next_calls > 0;
+        s.fail_next_calls = s.fail_next_calls.saturating_sub(1);
+        fail
+    };
+    let reply = if std::mem::take(&mut fail_now) {
+        Err("injected node failure".to_owned())
+    } else if method == "wait_tip" {
         answer_wait_tip(&req["params"], &st, &served).await
     } else {
         Ok(respond(&method, &req["params"], &st, &served))

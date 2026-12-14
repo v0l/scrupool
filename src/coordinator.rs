@@ -45,8 +45,6 @@ pub fn template_poll_wait(configured: Duration, last_poll: Duration, failures_in
     backoff.min(TEMPLATE_RETRY_CAP.max(configured))
 }
 
-pub const LONG_POLL_REPROBE: Duration = Duration::from_secs(300);
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum LongPoll {
     #[default]
@@ -66,8 +64,16 @@ struct PollerState {
     long_poll: LongPoll,
     known_tip: Option<String>,
     applied_timeout_ms: Option<u64>,
-    unsupported_since: Option<Instant>,
     logged_unsupported: bool,
+}
+
+impl PollerState {
+    fn node_may_have_changed(&mut self) {
+        if self.long_poll == LongPoll::Unsupported {
+            self.long_poll = LongPoll::Unknown;
+            self.logged_unsupported = false;
+        }
+    }
 }
 
 struct StepDone {
@@ -1070,6 +1076,7 @@ impl PoolCoordinator {
             let outcome = step.map(|_| ());
             self.record_poll_outcome(&outcome, took);
             if let Err(e) = outcome {
+                state.node_may_have_changed();
                 if e.contains("unauthorized") || e.contains("missing --rpc-cookie") {
                     let _ = self.reload_cookie_fresh();
                 }
@@ -1082,11 +1089,6 @@ impl PoolCoordinator {
     }
 
     async fn poll_step(&self, state: &mut PollerState) -> Result<StepDone, String> {
-        if state.long_poll == LongPoll::Unsupported
-            && state.unsupported_since.is_some_and(|t| t.elapsed() >= LONG_POLL_REPROBE)
-        {
-            state.long_poll = LongPoll::Unknown;
-        }
         let Some(tip) = state
             .known_tip
             .clone()
@@ -1104,7 +1106,6 @@ impl PoolCoordinator {
                 return match classify_wait_tip_error(&e) {
                     WaitTipError::Unsupported => {
                         state.long_poll = LongPoll::Unsupported;
-                        state.unsupported_since = Some(Instant::now());
                         if !state.logged_unsupported {
                             state.logged_unsupported = true;
                             eprintln!("[scrupool] node has no wait_tip ({e}), falling back to timed info polling");

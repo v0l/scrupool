@@ -75,6 +75,26 @@ async fn a_node_without_wait_tip_is_polled_with_info_and_still_follows_the_tip()
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_node_that_gains_wait_tip_after_a_failed_call_is_long_polled_again() {
+    let node = FakeNode::start(HARD_BITS).await;
+    node.set_wait_tip_supported(false);
+    let dir = temp_dir("wt_upgrade");
+    let pool = start_pool(pool_config(&node.addr, &dir, &[])).await;
+    let poller = tokio::spawn(Arc::clone(&pool.coord).run_template_poller());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(node.wait_tip_calls(), 0);
+    node.set_wait_tip_supported(true);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(node.wait_tip_calls(), 0, "reprobed with no sign that the node changed");
+    node.fail_next_calls(1);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(node.wait_tip_calls() > 0, "never tried wait_tip after the node came back");
+    poller.abort();
+    pool.server.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_unknown_tip_hash_rereads_info_and_keeps_long_polling() {
     let node = FakeNode::start(HARD_BITS).await;
     let dir = temp_dir("wt_unknown");
