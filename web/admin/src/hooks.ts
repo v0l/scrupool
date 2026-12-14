@@ -52,3 +52,27 @@ export function useHashRoute(fallback: string): string {
   }, []);
   return route;
 }
+
+export function useNip07Ready(timeoutMs = 2500): boolean {
+  const [ready, setReady] = useState(() => (window as unknown as { nostr?: unknown }).nostr !== undefined);
+  useEffect(() => {
+    if (ready) return;
+    let cancelled = false;
+    const started = Date.now();
+    const poll = () => {
+      if (cancelled) return;
+      if ((window as unknown as { nostr?: unknown }).nostr !== undefined) {
+        setReady(true);
+        return;
+      }
+      if (Date.now() - started >= timeoutMs) return;
+      setTimeout(poll, 100);
+    };
+    const id = setTimeout(poll, 100);
+    return () => {
+      cancelled = true;
+      clearTimeout(id);
+    };
+  }, [ready, timeoutMs]);
+  return ready;
+}

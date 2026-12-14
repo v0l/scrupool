@@ -3,9 +3,9 @@ import { useState } from 'preact/hooks';
 import '@fontsource-variable/fraunces/full.css';
 import '@fontsource-variable/hanken-grotesk';
 import { AuditPage, ControlsPage } from './actions';
-import { nip07Signer, hasLocalKey, signIn, signOut, type WhoAmI } from './api';
+import { hasLocalKey, signIn, signOut, type WhoAmI } from './api';
 import { shortKey } from './format';
-import { useAdminData, useHashRoute } from './hooks';
+import { useAdminData, useHashRoute, useNip07Ready } from './hooks';
 import { MinersPage, MoneyPage, OverviewPage } from './pages';
 import './style.css';
 
@@ -80,9 +80,11 @@ function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
 function App() {
   const route = useHashRoute('overview');
   const [live, setLive] = useState(true);
-  const [signedIn, setSignedIn] = useState(() => nip07Signer() !== null || hasLocalKey());
+  const extensionReady = useNip07Ready();
+  const [signedIn, setSignedIn] = useState(() => hasLocalKey());
   const auto = live ? REFRESH_MS : null;
   const page = PAGES.find((p) => p.id === route)?.id ?? 'overview';
+  const showSignIn = !signedIn && !extensionReady;
 
   return (
     <div class="shell">
@@ -105,7 +107,7 @@ function App() {
         ))}
       </nav>
       <main>
-        {!signedIn ? (
+        {showSignIn ? (
           <SignIn onSignedIn={() => setSignedIn(true)} />
         ) : (
           <>
