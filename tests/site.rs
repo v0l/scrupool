@@ -9,9 +9,11 @@ use std::path::{Path, PathBuf};
 use tower::ServiceExt;
 
 fn temp_dir(tag: &str) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     std::env::temp_dir().join(format!(
-        "scruple_pool_{tag}_{}_{}",
+        "scruple_pool_{tag}_{}_{}_{}",
         std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
