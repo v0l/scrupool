@@ -39,6 +39,62 @@ fn count(pool: &Pool, label: &str) -> u64 {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn websocket_miner_gets_grace_for_one_measured_round_trip_after_learning_the_new_difficulty() {
+    use scruple::pool::PoolClientMsg;
+
+    let node = FakeNode::start(HARD_BITS).await;
+    let dir = temp_dir("grace_ws");
+    let pool = start_pool(pool_config(
+        &node.addr,
+        &dir,
+        &["--initial-share-diff", "1", "--min-share-diff", "1", "--target-share-secs", "20", "--worker-idle-secs", "30"],
+    ))
+    .await;
+    let (mut miner, _) = FakeMiner::connect(pool.addr, &devnet_address(), "ws").await;
+    let job = pool.coord.current_job().unwrap();
+    let nonces = find_nonces(&job, miner.job.nonce_start, 20, 400);
+
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let _ = tokio::time::timeout(Duration::from_millis(100), read_msg(&mut miner.ws)).await;
+            if pool.coord.worker_state(&miner.worker_id).unwrap().grace_rtt().is_some() {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("pool never measured a ping round trip");
+    let measured = pool.coord.worker_state(&miner.worker_id).unwrap().grace_rtt().unwrap();
+    println!("measured ping round trip on loopback: {measured:?}");
+    let rtt = Duration::from_millis(1500);
+    pool.coord.note_worker_rtt(&miner.worker_id, rtt);
+
+    for hps in [1u64, 20] {
+        send_msg(&mut miner.ws, &PoolClientMsg::Ping { ts: 0, reported_hps: hps }).await;
+        let j = miner.next_job().await;
+        println!("job announced difficulty {}", j.share_difficulty);
+    }
+    assert_eq!(miner.job.share_difficulty, 400);
+
+    let job_id = job.job_id.clone();
+    let inside = miner.submit(1, &job_id, nonces.below_first_step[0]).await;
+    let inside_older = miner.submit(2, &job_id, nonces.between_steps[0]).await;
+    tokio::time::sleep(rtt + Duration::from_millis(50)).await;
+    let outside = miner.submit(3, &job_id, nonces.between_steps[1]).await;
+    println!("measured ping round trip: {rtt:?}");
+    let accepted = |m: &scruple::pool::PoolServerMsg| matches!(m, scruple::pool::PoolServerMsg::ShareAck { accepted: true, .. });
+    for (label, ack) in [("older step 1, right after job", &inside), ("older step 20, right after job", &inside_older), ("older step 20, one round trip later", &outside)] {
+        println!("{label:<40} accepted={}", accepted(ack));
+    }
+    assert!(accepted(&inside));
+    assert!(accepted(&inside_older));
+    assert!(!accepted(&outside));
+
+    pool.server.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn share_found_at_an_older_step_inside_the_window_is_credited_at_that_step() {
     let node = FakeNode::start(HARD_BITS).await;
     let dir = temp_dir("grace_history");

@@ -36,7 +36,7 @@ An invalid first frame, a wrong protocol string or an address that is not valid 
 
 ## Nonces and difficulty
 
-Each connected worker gets a slot, and its nonce range is `slot << 40` up to that value with the low 40 bits set, so no two workers search the same nonces. A share counts when the hash is at or below the target for the worker's share difficulty. A share just under the previous difficulty is still accepted for 10 seconds after the difficulty was raised. The pool retargets difficulty so a worker sends a share about every `--target-share-secs` seconds.
+Each connected worker gets a slot, and its nonce range is `slot << 40` up to that value with the low 40 bits set, so no two workers search the same nonces. A share counts when the hash is at or below the target for the worker's share difficulty. A share under a difficulty the worker has since moved off is still accepted, and credited at the highest older difficulty it meets, until the pool has told the worker the new difficulty (job or share ack) and one measured ping round trip for that worker has passed. A worker with no measured round trip yet gets the keepalive interval. The pool retargets difficulty so a worker sends a share about every `--target-share-secs` seconds.
 
 ## Limits
 
