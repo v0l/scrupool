@@ -133,6 +133,8 @@ export interface LedgerState {
   fee_bps: number;
   fee_address: string | null;
   payout_interval_secs: number;
+  payout_cooldown_secs: number;
+  next_payout_unix: number;
 }
 
 export interface WalletState {

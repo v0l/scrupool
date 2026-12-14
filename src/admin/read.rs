@@ -56,6 +56,8 @@ pub struct LedgerResponse {
     pub fee_bps: u16,
     pub fee_address: Option<String>,
     pub payout_interval_secs: u64,
+    pub payout_cooldown_secs: u64,
+    pub next_payout_unix: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -129,6 +131,13 @@ pub fn ledger_snapshot(
         .map(|m| m.pending_grains)
         .sum();
     let payouts = ledger.list_payouts(usize::MAX)?;
+    let last_payout_unix = payouts.first().map_or(0, |p| p.timestamp);
+    let cooldown_secs = config.payout_cooldown().as_secs();
+    let next_payout_unix = if last_payout_unix == 0 || cooldown_secs == 0 {
+        0
+    } else {
+        last_payout_unix.saturating_add(cooldown_secs)
+    };
     let blocks = ledger.list_blocks()?;
     Ok(LedgerResponse {
         owed_grains: owed,
@@ -138,7 +147,7 @@ pub fn ledger_snapshot(
         paid_grains_total: miners.iter().map(|m| m.paid_grains).sum(),
         fees_charged_grains_total: payouts.iter().map(|p| p.fee_charged_grains).sum(),
         payouts_total: payouts.len(),
-        last_payout_unix: payouts.first().map_or(0, |p| p.timestamp),
+        last_payout_unix,
         in_flight_payouts: ledger.list_pending_payouts()?.len(),
         immature_reward_grains: blocks
             .iter()
@@ -149,6 +158,8 @@ pub fn ledger_snapshot(
         fee_bps: config.fee_bps,
         fee_address,
         payout_interval_secs: config.payout_interval().as_secs(),
+        payout_cooldown_secs: config.payout_cooldown().as_secs(),
+        next_payout_unix,
     })
 }
 

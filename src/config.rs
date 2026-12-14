@@ -99,6 +99,14 @@ pub struct PoolConfig {
     #[arg(long, env = "SCRUPLE_POOL_PAYOUT_INTERVAL_SECS", default_value_t = 15)]
     pub payout_interval_secs: u64,
 
+    /// Minimum seconds between batch payout transactions (0 disables the cooldown; at most 3600)
+    #[arg(
+        long,
+        env = "SCRUPLE_POOL_PAYOUT_COOLDOWN_SECS",
+        default_value_t = 1800
+    )]
+    pub payout_cooldown_secs: u64,
+
     #[arg(long, env = "SCRUPLE_POOL_WORKER_IDLE_SECS", default_value_t = 90)]
     pub worker_idle_secs: u64,
 
@@ -174,5 +182,9 @@ impl PoolConfig {
 
     pub fn payout_interval(&self) -> Duration {
         Duration::from_secs(self.payout_interval_secs.clamp(1, 300))
+    }
+
+    pub fn payout_cooldown(&self) -> Duration {
+        Duration::from_secs(self.payout_cooldown_secs.min(3600))
     }
 }

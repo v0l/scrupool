@@ -260,6 +260,7 @@ pub struct PoolCoordinator {
     pub ledger: PoolLedger,
     pub pool_wallet: Arc<Mutex<PoolWalletState>>,
     pub in_flight_outpoints: Arc<Mutex<HashSet<OutPoint>>>,
+    pub last_payout_broadcast_unix: AtomicU64,
     pub job_feed: watch::Sender<PublishedJob>,
     pub started_at_unix: u64,
     pub metrics: PoolMetrics,
@@ -665,6 +666,11 @@ impl PoolCoordinator {
         let params = NetworkParams::for_network(config.network);
         let ledger = PoolLedger::open(&config.data_dir.join("pool.redb"))
             .map_err(|e| format!("open pool ledger: {e}"))?;
+        let last_payout_ts = ledger
+            .list_payouts(1)
+            .ok()
+            .and_then(|p| p.into_iter().next())
+            .map_or(0, |r| r.timestamp);
         let _ = ledger.prune_worker_work(
             now_unix_secs().saturating_sub(WORKER_WORK_RETENTION_SECS),
         );
@@ -711,6 +717,7 @@ impl PoolCoordinator {
             ledger,
             pool_wallet: Arc::new(Mutex::new(wallet_state)),
             in_flight_outpoints: Arc::new(Mutex::new(HashSet::new())),
+            last_payout_broadcast_unix: AtomicU64::new(last_payout_ts),
             job_feed,
             started_at_unix: now_unix_secs(),
             metrics: PoolMetrics::default(),

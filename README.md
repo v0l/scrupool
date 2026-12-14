@@ -70,6 +70,7 @@ docker compose up -d --build
 | `POOL_IMAGE`, `NODE_IMAGE` | image names the services build and run | `scrupool`, `scrupool-node` |
 | `INITIAL_SHARE_DIFF` | starting share difficulty for a new worker | `8192` |
 | `PAYOUT_INTERVAL_SECS` | how often maturity and payouts are checked | `15` |
+| `PAYOUT_COOLDOWN_SECS` | minimum seconds between batch payout transactions, `0` disables | `1800` |
 
 The `pool` image alone is also usable. It runs as user 10001, keeps state in the `/data` volume and listens on `0.0.0.0:8334`.
 
@@ -145,6 +146,7 @@ Every setting is a flag or an environment variable. The flag wins.
 | `--template-poll-ms` | `SCRUPLE_POOL_TEMPLATE_POLL_MS` | `0` | extra pause between template polls, at most 10000. The pool waits for the longest of this, the last `info` round trip and 25 ms (the measured stock node round trip), so it polls at most 40 times a second. After failed polls the wait doubles each time, up to 1500 ms |
 | `--verify-threads` | `SCRUPLE_POOL_VERIFY_THREADS` | `0` | most RandomX engines verifying shares at once. Each one holds up to two light caches of about 258 MB. 0 means the smaller of the CPU count and the available memory (or the container memory limit headroom) divided by 516 MB, read at start |
 | `--payout-interval-secs` | `SCRUPLE_POOL_PAYOUT_INTERVAL_SECS` | `15` | how often maturity and payouts are checked, kept between 1 and 300 |
+| `--payout-cooldown-secs` | `SCRUPLE_POOL_PAYOUT_COOLDOWN_SECS` | `1800` | minimum seconds between batch payout transactions, so payouts batch up instead of paying out right away. 0 disables it, at most 3600. Block maturity and settlement keep running every cycle |
 | `--worker-idle-secs` | `SCRUPLE_POOL_WORKER_IDLE_SECS` | `90` | a worker that sends nothing for this long is dropped |
 | `--wallet-passphrase` | `SCRUPLE_POOL_WALLET_PASSPHRASE` | none | encrypts `pool-wallet.json` at rest |
 | `--expose-public-miners` | `SCRUPLE_POOL_EXPOSE_PUBLIC_MINERS` | `false` | show shortened addresses, worker names and the fee address on the public API |

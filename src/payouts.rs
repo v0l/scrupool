@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use scruple::crypto::{parse_address_for_network, Hash32};
@@ -301,6 +302,14 @@ pub async fn run_settlement_cycle(coord: &Arc<PoolCoordinator>) -> Result<(), St
         return Ok(());
     }
 
+    let cooldown = coord.config.payout_cooldown();
+    if !cooldown.is_zero() {
+        let last = coord.last_payout_broadcast_unix.load(Ordering::Relaxed);
+        if last > 0 && last.saturating_add(cooldown.as_secs()) > now_unix_secs() {
+            return Ok(());
+        }
+    }
+
     let min_payout = coord.config.min_payout_grains.max(DUST_FLOOR);
     let all_miners = coord.ledger.list_miners().map_err(|e| e.to_string())?;
     let mut eligible = all_miners
@@ -427,6 +436,9 @@ pub async fn run_settlement_cycle(coord: &Arc<PoolCoordinator>) -> Result<(), St
         fee_charged_grains: deductions.iter().sum(),
         created_at: now_unix_secs(),
     };
+    coord
+        .last_payout_broadcast_unix
+        .store(pending.created_at, Ordering::Relaxed);
 
     coord
         .ledger

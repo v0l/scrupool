@@ -1,3 +1,4 @@
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use scruple::chain::ChainState;
@@ -62,6 +63,10 @@ fn on_chain_sum(h: &Harness, hash: Hash32) -> u64 {
 
 impl Harness {
     fn new(tag: &str, fee_address: Option<String>, fee_bps: u16) -> Self {
+        Self::with_cooldown(tag, fee_address, fee_bps, 0)
+    }
+
+    fn with_cooldown(tag: &str, fee_address: Option<String>, fee_bps: u16, cooldown_secs: u64) -> Self {
         let dir = temp_dir(tag);
         let node_dir = dir.join("node");
         let pool_dir = dir.join("pool");
@@ -104,6 +109,7 @@ impl Harness {
             max_conns_per_ip: 16,
             template_poll_ms: 250,
             payout_interval_secs: 1,
+            payout_cooldown_secs: cooldown_secs,
         verify_threads: 0,
             worker_idle_secs: 90,
             wallet_passphrase: None,
@@ -250,6 +256,71 @@ async fn multi_miner_block_settles_and_pays_exact_proportions_on_chain() {
     assert!(pool_spendable >= liabilities, "wallet must cover pending balances");
     run_settlement_cycle(&h.coord).await.unwrap();
     assert_eq!(h.coord.ledger.list_payouts(10).unwrap().len(), 1);
+    h.finish();
+}
+
+#[tokio::test]
+async fn payout_cooldown_defers_batch_broadcast_and_releases_after_window() {
+    let (a_addr, _) = devnet_address();
+    let mut h = Harness::with_cooldown("cooldown", None, 0, 3600);
+    h.mine_to_pool(4);
+    let (height, hash) = h.mined[0].clone();
+    credit_shares(&h, &[(a_addr.as_str(), 1_000)]);
+    h.coord
+        .ledger
+        .record_found_block(height, &hash, 50_000_000, &a_addr, "rig", 2000, 1000, 0, 1, 1, 0)
+        .unwrap();
+
+    run_settlement_cycle(&h.coord).await.unwrap();
+    assert_eq!(
+        h.coord.ledger.list_payouts(10).unwrap().len(),
+        1,
+        "the first payout is never delayed by the cooldown"
+    );
+    let last = h.coord.last_payout_broadcast_unix.load(Ordering::Relaxed);
+    assert!(last > 0, "broadcast timestamp must be recorded");
+
+    let (height2, hash2) = h.mined[1].clone();
+    h.coord
+        .ledger
+        .record_found_block(height2, &hash2, 50_000_000, &a_addr, "rig", 2000, 1000, 0, 1, 1, 0)
+        .unwrap();
+    h.coord
+        .ledger
+        .settle_confirmed_block(height2, &hash2, 0, None)
+        .unwrap();
+    assert!(
+        h.coord
+            .ledger
+            .get_miner(&a_addr)
+            .unwrap()
+            .unwrap()
+            .pending_grains
+            >= 10_000_000
+    );
+
+    run_settlement_cycle(&h.coord).await.unwrap();
+    assert_eq!(
+        h.coord.ledger.list_payouts(10).unwrap().len(),
+        1,
+        "second payout must wait for the cooldown window"
+    );
+    assert_eq!(
+        h.coord.ledger.list_pending_payouts().unwrap().len(),
+        0,
+        "no tx may be prepared inside the cooldown"
+    );
+
+    h.coord
+        .last_payout_broadcast_unix
+        .store(last.saturating_sub(3600), Ordering::Relaxed);
+    run_settlement_cycle(&h.coord).await.unwrap();
+    assert_eq!(
+        h.coord.ledger.list_payouts(10).unwrap().len(),
+        2,
+        "payout must run once the window has passed"
+    );
+    assert_eq!(h.coord.ledger.list_pending_payouts().unwrap().len(), 0);
     h.finish();
 }
 

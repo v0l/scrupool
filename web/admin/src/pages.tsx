@@ -152,6 +152,7 @@ export function MoneyPage({ auto }: { auto: number | null }) {
             <Vital label="Paid out" value={`${formatXsl(l.paid_grains_total)} XSL`} detail={`${l.payouts_total} payouts`} />
             <Vital label="Fees charged" value={`${formatXsl(l.fees_charged_grains_total)} XSL`} detail={`${l.fee_bps / 100}% to ${l.fee_address ? shortKey(l.fee_address) : 'no fee address'}`} />
             <Vital label="Last payout" value={utcStamp(l.last_payout_unix)} detail={`Checked every ${l.payout_interval_secs}s`} />
+            <Vital label="Payout cooldown" value={l.payout_cooldown_secs > 0 ? `${l.payout_cooldown_secs}s` : 'off'} detail={l.next_payout_unix > 0 ? `Earliest next payout ${utcStamp(l.next_payout_unix)}` : 'No cooldown pending'} />
             <Vital label="In flight" value={l.in_flight_payouts} detail="Payouts waiting to be confirmed" state={l.in_flight_payouts > 0 ? 'warn' : 'ok'} />
           </div>
         </div>
