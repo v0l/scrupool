@@ -27,6 +27,7 @@ const WORKER_STATS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("w
 const WORKER_WORK_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("worker_work");
 pub const WORKER_WORK_RETENTION_SECS: u64 = 400 * 86_400;
 pub const HISTORY_STEP_SECS: u64 = 300;
+pub const MIN_RATE_SPAN_SECS: u64 = HISTORY_STEP_SECS / 10;
 
 #[derive(Debug, Error)]
 pub enum LedgerError {
@@ -508,7 +509,7 @@ pub fn aggregate_rates(
             if elapsed < settled && !has_data {
                 return None;
             }
-            let elapsed = elapsed.max(settled);
+            let elapsed = elapsed.max(MIN_RATE_SPAN_SECS);
             Some(RatePoint {
                 timestamp: window_start,
                 hps: s.work.div_ceil(elapsed),
@@ -1547,13 +1548,13 @@ mod tests {
     }
 
     #[test]
-    fn aggregate_rates_skips_a_window_that_has_barely_started() {
+    fn aggregate_rates_keeps_a_new_window_only_when_it_has_shares() {
         let b = WorkBucket { work: 9000, accepted: 3, rejected: 0 };
         let points = aggregate_rates(&[(0, b), (300, b)], 0, 340, 300);
         assert_eq!(points.len(), 2);
         assert_eq!(points[0].timestamp, 0);
         assert_eq!(points[1].accepted, 3);
-        assert_eq!(points[1].hps, 9000 / 300);
+        assert_eq!(points[1].hps, 9000 / 40);
         let idle = aggregate_rates(&[(0, b)], 0, 340, 300);
         assert_eq!(idle.len(), 1);
         let later = aggregate_rates(&[(0, b), (300, b)], 0, 640, 300);
