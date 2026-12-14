@@ -99,6 +99,15 @@ pub struct PoolConfig {
     #[arg(long, env = "SCRUPLE_POOL_PAYOUT_INTERVAL_SECS", default_value_t = 15)]
     pub payout_interval_secs: u64,
 
+    /// Comma separated proxy addresses whose X-Forwarded-For header is trusted (loopback always trusted)
+    #[arg(
+        long,
+        env = "SCRUPLE_POOL_TRUSTED_PROXIES",
+        value_delimiter = ',',
+        default_value = ""
+    )]
+    pub trusted_proxies: Vec<String>,
+
     /// Minimum seconds between batch payout transactions (0 disables the cooldown; at most 3600)
     #[arg(
         long,

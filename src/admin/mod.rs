@@ -38,6 +38,7 @@ pub fn build_auth(coord: &PoolCoordinator) -> Result<AdminAuth, String> {
         coord.config.admin_window_secs,
         FAILURES_BEFORE_LOCKOUT,
         site,
+        coord.trusted_proxy_ips(),
     ))
 }
 

@@ -388,6 +388,7 @@ async fn the_nip98_spec_example_passes_the_cheap_checks_then_fails_its_own_id() 
         60,
         10,
         scrupool::web::SiteInfo::new(None, "x"),
+        Vec::new(),
     );
     let header = authorization_header(&event);
     let ip = "127.0.0.1".parse().unwrap();

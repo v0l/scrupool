@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -805,6 +806,14 @@ impl PoolCoordinator {
             }
         }
         None
+    }
+
+    pub fn trusted_proxy_ips(&self) -> Vec<IpAddr> {
+        self.config
+            .trusted_proxies
+            .iter()
+            .filter_map(|s| s.trim().parse::<IpAddr>().ok())
+            .collect()
     }
 
     pub fn current_mining_address(&self) -> String {

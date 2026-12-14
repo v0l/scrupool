@@ -90,6 +90,7 @@ async fn end_to_end_pool_mining_maturity_and_fee_batch_payout() {
         template_poll_ms: 250,
         payout_interval_secs: 1,
         payout_cooldown_secs: 0,
+        trusted_proxies: Vec::new(),
         verify_threads: 0,
         worker_idle_secs: 90,
         wallet_passphrase: None,

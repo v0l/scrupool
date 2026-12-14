@@ -19,8 +19,8 @@ use crate::web::{serve_spa, SiteInfo, WebState};
 
 const MAX_WS_MSG_BYTES: usize = 16 * 1024;
 
-pub fn client_ip(peer: IpAddr, forwarded_for: Option<&str>) -> IpAddr {
-    if !peer.is_loopback() {
+pub fn client_ip(peer: IpAddr, trusted: &[IpAddr], forwarded_for: Option<&str>) -> IpAddr {
+    if !peer.is_loopback() && !trusted.contains(&peer) {
         return peer;
     }
     forwarded_for
@@ -165,7 +165,8 @@ async fn ws_handler(
     State(coord): State<Arc<PoolCoordinator>>,
 ) -> impl IntoResponse {
     let forwarded = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok());
-    let ip = client_ip(addr.ip(), forwarded).to_string();
+    let trusted = coord.trusted_proxy_ips();
+    let ip = client_ip(addr.ip(), &trusted, forwarded).to_string();
     if !coord.try_acquire_ip_slot(&ip) {
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -457,27 +458,34 @@ mod tests {
 
     #[test]
     fn forwarded_for_from_loopback_proxy_is_used() {
-        assert_eq!(client_ip(ip("127.0.0.1"), Some("203.0.113.9")), ip("203.0.113.9"));
-        assert_eq!(client_ip(ip("::1"), Some("2001:db8::7")), ip("2001:db8::7"));
+        assert_eq!(client_ip(ip("127.0.0.1"), &[], Some("203.0.113.9")), ip("203.0.113.9"));
+        assert_eq!(client_ip(ip("::1"), &[], Some("2001:db8::7")), ip("2001:db8::7"));
     }
 
     #[test]
     fn client_supplied_forwarded_entries_cannot_spoof_the_address() {
         assert_eq!(
-            client_ip(ip("127.0.0.1"), Some("1.2.3.4, 5.6.7.8, 203.0.113.9")),
+            client_ip(ip("127.0.0.1"), &[], Some("1.2.3.4, 5.6.7.8, 203.0.113.9")),
             ip("203.0.113.9")
         );
     }
 
     #[test]
     fn forwarded_for_is_ignored_when_peer_is_not_loopback() {
-        assert_eq!(client_ip(ip("198.51.100.4"), Some("203.0.113.9")), ip("198.51.100.4"));
+        assert_eq!(client_ip(ip("198.51.100.4"), &[], Some("203.0.113.9")), ip("198.51.100.4"));
+    }
+
+    #[test]
+    fn forwarded_for_is_used_from_a_trusted_proxy_on_a_private_network() {
+        let trusted = vec![ip("172.18.0.1")];
+        assert_eq!(client_ip(ip("172.18.0.1"), &trusted, Some("203.0.113.9")), ip("203.0.113.9"));
+        assert_eq!(client_ip(ip("172.18.0.9"), &trusted, Some("203.0.113.9")), ip("172.18.0.9"));
     }
 
     #[test]
     fn missing_or_garbage_header_falls_back_to_the_peer() {
-        assert_eq!(client_ip(ip("127.0.0.1"), None), ip("127.0.0.1"));
-        assert_eq!(client_ip(ip("127.0.0.1"), Some("not-an-ip")), ip("127.0.0.1"));
-        assert_eq!(client_ip(ip("127.0.0.1"), Some("")), ip("127.0.0.1"));
+        assert_eq!(client_ip(ip("127.0.0.1"), &[], None), ip("127.0.0.1"));
+        assert_eq!(client_ip(ip("127.0.0.1"), &[], Some("not-an-ip")), ip("127.0.0.1"));
+        assert_eq!(client_ip(ip("127.0.0.1"), &[], Some("")), ip("127.0.0.1"));
     }
 }

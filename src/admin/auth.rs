@@ -224,18 +224,20 @@ pub struct AdminAuth {
     window_secs: u64,
     max_failures: u32,
     site: SiteInfo,
+    trusted_proxies: Vec<IpAddr>,
     secp: Secp256k1<VerifyOnly>,
     seen: Mutex<SeenEvents>,
     failures: Mutex<FailureLimiter>,
 }
 
 impl AdminAuth {
-    pub fn new(allow: Vec<PubKey>, window_secs: u64, max_failures: u32, site: SiteInfo) -> Self {
+    pub fn new(allow: Vec<PubKey>, window_secs: u64, max_failures: u32, site: SiteInfo, trusted_proxies: Vec<IpAddr>) -> Self {
         Self {
             allow,
             window_secs: window_secs.clamp(1, NIP98_WINDOW_SECS),
             max_failures: max_failures.max(1),
             site,
+            trusted_proxies,
             secp: Secp256k1::verification_only(),
             seen: Mutex::new(SeenEvents {
                 expires: HashMap::new(),
@@ -244,6 +246,10 @@ impl AdminAuth {
                 sources: HashMap::new(),
             }),
         }
+    }
+
+    pub fn trusted_proxy_ips(&self) -> &[IpAddr] {
+        &self.trusted_proxies
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -417,7 +423,7 @@ pub async fn require_admin(
         .headers
         .get("x-forwarded-for")
         .and_then(|v| v.to_str().ok());
-    let source = client_ip(peer, forwarded);
+    let source = client_ip(peer, auth.trusted_proxy_ips(), forwarded);
     let now = crate::coordinator::now_unix_secs();
 
     let Ok(bytes) = to_bytes(body, MAX_BODY_BYTES).await else {

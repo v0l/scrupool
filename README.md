@@ -147,6 +147,7 @@ Every setting is a flag or an environment variable. The flag wins.
 | `--verify-threads` | `SCRUPLE_POOL_VERIFY_THREADS` | `0` | most RandomX engines verifying shares at once. Each one holds up to two light caches of about 258 MB. 0 means the smaller of the CPU count and the available memory (or the container memory limit headroom) divided by 516 MB, read at start |
 | `--payout-interval-secs` | `SCRUPLE_POOL_PAYOUT_INTERVAL_SECS` | `15` | how often maturity and payouts are checked, kept between 1 and 300 |
 | `--payout-cooldown-secs` | `SCRUPLE_POOL_PAYOUT_COOLDOWN_SECS` | `1800` | minimum seconds between batch payout transactions, so payouts batch up instead of paying out right away. 0 disables it, at most 3600. Block maturity and settlement keep running every cycle |
+| `--trusted-proxies` | `SCRUPLE_POOL_TRUSTED_PROXIES` | none | comma separated proxy addresses whose `X-Forwarded-For` is trusted for the per-IP connection cap. Loopback is always trusted. Set this to your reverse proxy's address when it is not on loopback, for example the Docker bridge gateway `172.18.0.1` |
 | `--worker-idle-secs` | `SCRUPLE_POOL_WORKER_IDLE_SECS` | `90` | a worker that sends nothing for this long is dropped |
 | `--wallet-passphrase` | `SCRUPLE_POOL_WALLET_PASSPHRASE` | none | encrypts `pool-wallet.json` at rest |
 | `--expose-public-miners` | `SCRUPLE_POOL_EXPOSE_PUBLIC_MINERS` | `false` | show shortened addresses, worker names and the fee address on the public API |

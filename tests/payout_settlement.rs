@@ -110,6 +110,7 @@ impl Harness {
             template_poll_ms: 250,
             payout_interval_secs: 1,
             payout_cooldown_secs: cooldown_secs,
+            trusted_proxies: Vec::new(),
         verify_threads: 0,
             worker_idle_secs: 90,
             wallet_passphrase: None,
