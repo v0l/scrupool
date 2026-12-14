@@ -32,9 +32,11 @@ impl FileStamp {
     }
 }
 
+type CachedAsset = (FileStamp, Arc<Vec<u8>>);
+
 pub struct WebAssets {
     root: PathBuf,
-    cache: RwLock<HashMap<String, (FileStamp, Arc<Vec<u8>>)>>,
+    cache: RwLock<HashMap<String, CachedAsset>>,
 }
 
 impl WebAssets {

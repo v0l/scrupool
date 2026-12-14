@@ -168,14 +168,13 @@ async fn pool_killed_after_submit_block_restarts_with_share_and_block_both_absen
     let winner = winning_nonces(&job, worker.nonce_range().0, 1)[0];
 
     let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
-    let gate = Arc::new(Mutex::new(()));
-    let held = gate.lock().unwrap();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     {
-        let gate = Arc::clone(&gate);
+        let release_rx = Mutex::new(release_rx);
         let entered_tx = Mutex::new(entered_tx);
         node.state.lock().unwrap().on_submit = Some(Box::new(move || {
             let _ = entered_tx.lock().unwrap().send(());
-            drop(gate.lock().unwrap());
+            let _ = release_rx.lock().unwrap().recv();
         }));
     }
     let coord = Arc::clone(&pool.coord);
@@ -188,7 +187,7 @@ async fn pool_killed_after_submit_block_restarts_with_share_and_block_both_absen
     pool.server.abort();
     let _ = pool.server.await;
     drop(pool.coord);
-    drop(held);
+    drop(release_tx);
     node.state.lock().unwrap().on_submit = None;
 
     let restarted = start_pool(pool_config(&node.addr, &dir, &args)).await;

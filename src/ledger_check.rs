@@ -161,9 +161,9 @@ pub fn run(args: VerifyArgs) -> Result<String, String> {
     let cookie = resolve_cookie(args.rpc_cookie.as_deref())?;
     let mut hashes: BTreeMap<u64, Option<String>> = BTreeMap::new();
     for blk in &blocks {
-        if !hashes.contains_key(&blk.height) {
+        if let std::collections::btree_map::Entry::Vacant(slot) = hashes.entry(blk.height) {
             let h = node_hash_at(&args.node_rpc, cookie.as_deref(), blk.height)?;
-            hashes.insert(blk.height, h);
+            slot.insert(h);
         }
     }
     let checks = check_blocks(&blocks, &miners, args.fee_address.as_deref(), |h| {

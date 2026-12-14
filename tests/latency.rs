@@ -28,14 +28,9 @@ async fn spawn_reader(
     idx: usize,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        loop {
-            match read_msg(&mut miner.ws).await {
-                Some(msg) => {
-                    if let Some(j) = job_frame(&msg) {
-                        let _ = tx.send((idx, j.job_id, Instant::now()));
-                    }
-                }
-                None => break,
+        while let Some(msg) = read_msg(&mut miner.ws).await {
+            if let Some(j) = job_frame(&msg) {
+                let _ = tx.send((idx, j.job_id, Instant::now()));
             }
         }
     })
