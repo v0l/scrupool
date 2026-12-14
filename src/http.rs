@@ -1,19 +1,21 @@
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket};
 use axum::extract::{ConnectInfo, Path, Query, State, WebSocketUpgrade};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{Extensions, HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::get;
-use axum::serve::ListenerExt;
 use axum::{Json, Router};
 use scruple::pool::{PoolClientMsg, PoolServerMsg, PROTOCOL_VERSION};
 use scruple::pow::{difficulty_to_target, effective_share_target};
 
 use crate::coordinator::{
     canonicalize_pool_address, now_unix_secs, BlockTemplateJob, PoolCoordinator,
+};
+use crate::liveness::{
+    disconnect_line, peer_addr, CountingListener, LinkCounters, LinkWatch, PeerConn, PeerPath, SessionEnd,
 };
 use crate::web::{serve_spa, SiteInfo, WebState};
 
@@ -39,8 +41,8 @@ pub fn build_router(coord: Arc<PoolCoordinator>) -> Router {
 
 pub async fn serve(listener: tokio::net::TcpListener, coord: Arc<PoolCoordinator>) -> std::io::Result<()> {
     axum::serve(
-        listener.tap_io(prepare_accepted_socket),
-        build_router(coord).into_make_service_with_connect_info::<SocketAddr>(),
+        CountingListener::new(listener),
+        build_router(coord).into_make_service_with_connect_info::<PeerConn>(),
     )
     .await
 }
@@ -160,13 +162,21 @@ async fn miner_handler(
 
 async fn ws_handler(
     ws: WebSocketUpgrade,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    extensions: Extensions,
     headers: HeaderMap,
     State(coord): State<Arc<PoolCoordinator>>,
 ) -> impl IntoResponse {
+    let Some(peer) = peer_addr(&extensions) else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "no peer address").into_response();
+    };
+    let link = extensions
+        .get::<ConnectInfo<PeerConn>>()
+        .map_or_else(|| Arc::new(LinkCounters::default()), |c| Arc::clone(&c.0.link));
     let forwarded = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok());
     let trusted = coord.trusted_proxy_ips();
-    let ip = client_ip(addr.ip(), &trusted, forwarded).to_string();
+    let client = client_ip(peer.ip(), &trusted, forwarded);
+    let path = if client == peer.ip() { PeerPath::Direct } else { PeerPath::Proxied };
+    let ip = client.to_string();
     if !coord.try_acquire_ip_slot(&ip) {
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -176,7 +186,7 @@ async fn ws_handler(
     }
     ws.max_message_size(MAX_WS_MSG_BYTES)
         .max_frame_size(MAX_WS_MSG_BYTES)
-        .on_upgrade(move |socket| handle_worker_socket(socket, coord, ip))
+        .on_upgrade(move |socket| handle_worker_socket(socket, coord, ip, link, path))
 }
 
 fn job_to_server_msg(
@@ -210,14 +220,39 @@ async fn send_json(ws: &mut WebSocket, msg: &PoolServerMsg) -> bool {
     ws.send(Message::Text(txt.into())).await.is_ok()
 }
 
-async fn handle_worker_socket(mut ws: WebSocket, coord: Arc<PoolCoordinator>, ip: String) {
+async fn send_live(ws: &mut WebSocket, watch: &mut LinkWatch, msg: Message) -> Result<(), SessionEnd> {
+    match watch.guard(ws.send(msg)).await {
+        Some(Ok(())) => Ok(()),
+        Some(Err(_)) => Err(SessionEnd::WriteError),
+        None => Err(SessionEnd::Idle),
+    }
+}
+
+async fn send_json_live(ws: &mut WebSocket, watch: &mut LinkWatch, msg: &PoolServerMsg) -> Result<(), SessionEnd> {
+    let txt = serde_json::to_string(msg).map_err(|_| SessionEnd::WriteError)?;
+    send_live(ws, watch, Message::Text(txt.into())).await
+}
+
+async fn handle_worker_socket(
+    mut ws: WebSocket,
+    coord: Arc<PoolCoordinator>,
+    ip: String,
+    link: Arc<LinkCounters>,
+    path: PeerPath,
+) {
     struct IpGuard(Arc<PoolCoordinator>, String);
     impl Drop for IpGuard {
         fn drop(&mut self) {
             self.0.release_ip_slot(&self.1);
         }
     }
-    let _ip_guard = IpGuard(Arc::clone(&coord), ip);
+    let _ip_guard = IpGuard(Arc::clone(&coord), ip.clone());
+    let mut watch = LinkWatch::new(
+        link,
+        path,
+        coord.config.keepalive_interval(),
+        coord.config.missed_keepalives(),
+    );
 
     // Wait up to 10s for initial `Hello`.
     let hello = match tokio::time::timeout(Duration::from_secs(10), ws.recv()).await {
@@ -317,7 +352,9 @@ async fn handle_worker_socket(mut ws: WebSocket, coord: Arc<PoolCoordinator>, ip
         worker_id: worker_id.clone(),
         share_difficulty: worker_state.share_difficulty,
     };
-    if !send_json(&mut ws, &welcome).await {
+    if let Err(end) = send_json_live(&mut ws, &mut watch, &welcome).await {
+        coord.metrics.record_disconnect(end);
+        eprintln!("{}", disconnect_line(&worker_id, &ip, end, &watch.report()));
         return;
     }
 
@@ -327,27 +364,35 @@ async fn handle_worker_socket(mut ws: WebSocket, coord: Arc<PoolCoordinator>, ip
     if let Some(job) = first.job {
         let (ns, ne) = worker_state.nonce_range();
         let jmsg = job_to_server_msg(&job, worker_state.share_difficulty, ns, ne, true);
-        if !send_json(&mut ws, &jmsg).await {
+        if let Err(end) = send_json_live(&mut ws, &mut watch, &jmsg).await {
+            coord.metrics.record_disconnect(end);
+            eprintln!("{}", disconnect_line(&worker_id, &ip, end, &watch.report()));
             return;
         }
     }
     let mut keepalive = tokio::time::interval(coord.config.keepalive_interval());
-    let idle_limit = coord.config.worker_idle_timeout();
-    let mut last_rx = tokio::time::Instant::now();
+    keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut liveness_check = tokio::time::interval(watch.check_every());
+    liveness_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut ping_sent_at: Option<tokio::time::Instant> = None;
+    let mut last_peer_ping: Option<tokio::time::Instant> = None;
 
-    loop {
+    let end = loop {
         tokio::select! {
+            _ = liveness_check.tick() => {
+                if watch.is_idle() {
+                    break SessionEnd::Idle;
+                }
+            }
             _ = keepalive.tick() => {
-                if last_rx.elapsed() > idle_limit {
-                    break;
+                if let Err(end) = send_live(&mut ws, &mut watch, Message::Ping(Vec::new().into())).await {
+                    break end;
                 }
-                if ws.send(Message::Ping(Vec::new().into())).await.is_err() {
-                    break;
-                }
+                ping_sent_at.get_or_insert_with(tokio::time::Instant::now);
             }
             changed = job_rx.changed() => {
                 if changed.is_err() {
-                    break;
+                    break SessionEnd::JobFeedClosed;
                 }
                 let feed = job_rx.borrow_and_update().clone();
                 let clean = feed.clean_epoch != sent_clean_epoch;
@@ -355,13 +400,13 @@ async fn handle_worker_socket(mut ws: WebSocket, coord: Arc<PoolCoordinator>, ip
                 if let (Some(job), Some(cur_w)) = (feed.job, coord.worker_state(&worker_id)) {
                     let (ns, ne) = cur_w.nonce_range();
                     let msg = job_to_server_msg(&job, cur_w.share_difficulty, ns, ne, clean);
-                    if !send_json(&mut ws, &msg).await {
-                        break;
+                    if let Err(end) = send_json_live(&mut ws, &mut watch, &msg).await {
+                        break end;
                     }
                 }
             }
             incoming = ws.recv() => {
-                last_rx = tokio::time::Instant::now();
+                watch.frame_received();
                 match incoming {
                     Some(Ok(Message::Text(txt))) => {
                         let Ok(cmsg) = serde_json::from_str::<PoolClientMsg>(&txt) else {
@@ -370,6 +415,10 @@ async fn handle_worker_socket(mut ws: WebSocket, coord: Arc<PoolCoordinator>, ip
                         match cmsg {
                             PoolClientMsg::Hello { .. } => {}
                             PoolClientMsg::Ping { ts, reported_hps } => {
+                                let now = tokio::time::Instant::now();
+                                if let Some(prev) = last_peer_ping.replace(now) {
+                                    watch.peer_ping_gap(now - prev);
+                                }
                                 let adjusted_diff = coord.update_worker_hps(&worker_id, reported_hps);
                                 let stats = coord.stats_snapshot();
                                 let acct = coord.ledger.get_miner(&canon_addr).ok().flatten().unwrap_or_default();
@@ -379,15 +428,15 @@ async fn handle_worker_socket(mut ws: WebSocket, coord: Arc<PoolCoordinator>, ip
                                     workers: Some(stats.active_workers),
                                     pending_grains: Some(acct.pending_grains),
                                 };
-                                if !send_json(&mut ws, &pong).await {
-                                    break;
+                                if let Err(end) = send_json_live(&mut ws, &mut watch, &pong).await {
+                                    break end;
                                 }
                                 if let Some(new_diff) = adjusted_diff {
                                     if let (Some(job), Some(cur_w)) = (coord.current_job(), coord.worker_state(&worker_id)) {
                                         let (ns, ne) = cur_w.nonce_range();
                                         let jmsg = job_to_server_msg(&job, new_diff, ns, ne, false);
-                                        if !send_json(&mut ws, &jmsg).await {
-                                            break;
+                                        if let Err(end) = send_json_live(&mut ws, &mut watch, &jmsg).await {
+                                            break end;
                                         }
                                     }
                                 }
@@ -405,23 +454,31 @@ async fn handle_worker_socket(mut ws: WebSocket, coord: Arc<PoolCoordinator>, ip
                                     rejected_shares: Some(out.account.rejected_shares),
                                     reason: out.reason,
                                 };
-                                if !send_json(&mut ws, &ack).await {
-                                    break;
+                                if let Err(end) = send_json_live(&mut ws, &mut watch, &ack).await {
+                                    break end;
                                 }
                             }
                         }
                     }
                     Some(Ok(Message::Ping(p))) => {
-                        if ws.send(Message::Pong(p)).await.is_err() {
-                            break;
+                        if let Err(end) = send_live(&mut ws, &mut watch, Message::Pong(p)).await {
+                            break end;
                         }
                     }
-                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                    Some(Ok(Message::Pong(_))) => {
+                        if let Some(sent) = ping_sent_at.take() {
+                            watch.app_round_trip(sent.elapsed());
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None => break SessionEnd::PeerClosed,
+                    Some(Err(_)) => break SessionEnd::ReadError,
                     Some(Ok(_)) => {}
                 }
             }
         }
-    }
+    };
+    coord.metrics.record_disconnect(end);
+    eprintln!("{}", disconnect_line(&worker_id, &ip, end, &watch.report()));
 }
 
 #[cfg(test)]

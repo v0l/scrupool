@@ -1098,6 +1098,7 @@ dependencies = [
  "futures-util",
  "hex",
  "http-body-util",
+ "libc",
  "rand 0.8.8",
  "redb",
  "scruple",

@@ -1,9 +1,9 @@
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::sync::Mutex;
 
 use axum::body::{to_bytes, Body};
-use axum::extract::{ConnectInfo, Request, State};
+use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -415,10 +415,7 @@ pub async fn require_admin(
     next: Next,
 ) -> Response {
     let (parts, body) = req.into_parts();
-    let peer = parts
-        .extensions
-        .get::<ConnectInfo<SocketAddr>>()
-        .map_or(IpAddr::from([0, 0, 0, 0]), |c| c.0.ip());
+    let peer = crate::liveness::peer_addr(&parts.extensions).map_or(IpAddr::from([0, 0, 0, 0]), |a| a.ip());
     let forwarded = parts
         .headers
         .get("x-forwarded-for")

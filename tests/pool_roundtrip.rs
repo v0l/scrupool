@@ -92,7 +92,8 @@ async fn end_to_end_pool_mining_maturity_and_fee_batch_payout() {
         payout_cooldown_secs: 0,
         trusted_proxies: Vec::new(),
         verify_threads: 0,
-        worker_idle_secs: 90,
+        keepalive_secs: 15,
+        missed_keepalives: 4,
         wallet_passphrase: None,
         expose_public_miners: false,
         admin_pubkeys: Vec::new(),
@@ -154,7 +155,7 @@ async fn end_to_end_pool_mining_maturity_and_fee_batch_payout() {
 
     stop.store(true, Ordering::SeqCst);
     miner_thread.join().unwrap().unwrap();
-    let settle_deadline = Instant::now() + coord.config.worker_idle_timeout();
+    let settle_deadline = Instant::now() + coord.config.worker_idle_floor();
     while coord.lookup_miner(&miner_addr).worker_totals.iter().any(|w| w.online) {
         assert!(Instant::now() < settle_deadline, "worker never went offline");
         tokio::time::sleep(Duration::from_millis(20)).await;

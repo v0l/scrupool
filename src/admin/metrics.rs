@@ -3,6 +3,8 @@ use std::time::Duration;
 
 use serde::Serialize;
 
+use crate::liveness::SessionEnd;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RejectReason {
     UnknownWorker,
@@ -72,6 +74,7 @@ pub struct PoolMetrics {
     rejected: [AtomicU64; RejectReason::ALL.len()],
     latency_micros_log2: [AtomicU64; LATENCY_BUCKETS],
     worker_registrations: AtomicU64,
+    disconnects: [AtomicU64; SessionEnd::ALL.len()],
 }
 
 impl Default for PoolMetrics {
@@ -81,6 +84,7 @@ impl Default for PoolMetrics {
             rejected: std::array::from_fn(|_| AtomicU64::new(0)),
             latency_micros_log2: std::array::from_fn(|_| AtomicU64::new(0)),
             worker_registrations: AtomicU64::new(0),
+            disconnects: std::array::from_fn(|_| AtomicU64::new(0)),
         }
     }
 }
@@ -107,6 +111,7 @@ pub struct MetricsSnapshot {
     pub stale_rate: f64,
     pub verify_latency: LatencySummary,
     pub worker_registrations: u64,
+    pub disconnects_by_reason: Vec<RejectCount>,
 }
 
 fn bucket_of(micros: u64) -> usize {
@@ -136,6 +141,10 @@ impl PoolMetrics {
         self.worker_registrations.fetch_add(1, Ordering::Relaxed);
     }
 
+    pub fn record_disconnect(&self, end: SessionEnd) {
+        self.disconnects[end.index()].fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn snapshot(&self) -> MetricsSnapshot {
         let accepted = self.accepted.load(Ordering::Relaxed);
         let rejects_by_reason: Vec<RejectCount> = RejectReason::ALL
@@ -163,6 +172,13 @@ impl PoolMetrics {
             stale_rate: if total == 0 { 0.0 } else { stale as f64 / total as f64 },
             verify_latency: summarize_latency(&counts),
             worker_registrations: self.worker_registrations.load(Ordering::Relaxed),
+            disconnects_by_reason: SessionEnd::ALL
+                .iter()
+                .map(|e| RejectCount {
+                    reason: e.label(),
+                    count: self.disconnects[e.index()].load(Ordering::Relaxed),
+                })
+                .collect(),
         }
     }
 }
@@ -240,6 +256,20 @@ mod tests {
         assert_eq!(count("duplicate"), 1);
         assert_eq!(count("other"), 1);
         assert!((s.stale_rate - 0.2).abs() < 1e-9);
+    }
+
+    #[test]
+    fn disconnects_are_counted_by_reason() {
+        let m = PoolMetrics::default();
+        m.record_disconnect(SessionEnd::Idle);
+        m.record_disconnect(SessionEnd::Idle);
+        m.record_disconnect(SessionEnd::PeerClosed);
+        let s = m.snapshot();
+        assert_eq!(s.disconnects_by_reason.len(), SessionEnd::ALL.len());
+        let count = |label: &str| s.disconnects_by_reason.iter().find(|r| r.reason == label).unwrap().count;
+        assert_eq!(count("idle_no_bytes"), 2);
+        assert_eq!(count("peer_closed"), 1);
+        assert_eq!(count("write_error"), 0);
     }
 
     #[test]
