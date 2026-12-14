@@ -1,6 +1,6 @@
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::extract::ws::{Message, WebSocket};
 use axum::extract::{ConnectInfo, Path, Query, State, WebSocketUpgrade};
@@ -334,6 +334,7 @@ async fn handle_worker_socket(mut ws: WebSocket, coord: Arc<PoolCoordinator>, ip
     let mut keepalive = tokio::time::interval(coord.config.keepalive_interval());
     let idle_limit = coord.config.worker_idle_timeout();
     let mut last_rx = tokio::time::Instant::now();
+    let mut ping_sent_at: Option<Instant> = None;
 
     loop {
         tokio::select! {
@@ -344,6 +345,7 @@ async fn handle_worker_socket(mut ws: WebSocket, coord: Arc<PoolCoordinator>, ip
                 if ws.send(Message::Ping(Vec::new().into())).await.is_err() {
                     break;
                 }
+                ping_sent_at = Some(Instant::now());
             }
             changed = job_rx.changed() => {
                 if changed.is_err() {
@@ -358,6 +360,7 @@ async fn handle_worker_socket(mut ws: WebSocket, coord: Arc<PoolCoordinator>, ip
                     if !send_json(&mut ws, &msg).await {
                         break;
                     }
+                    coord.note_difficulty_announced(&worker_id, cur_w.share_difficulty);
                 }
             }
             incoming = ws.recv() => {
@@ -389,11 +392,13 @@ async fn handle_worker_socket(mut ws: WebSocket, coord: Arc<PoolCoordinator>, ip
                                         if !send_json(&mut ws, &jmsg).await {
                                             break;
                                         }
+                                        coord.note_difficulty_announced(&worker_id, new_diff);
                                     }
                                 }
                             }
                             PoolClientMsg::Submit { req_id, job_id, nonce, hash_hex: _, reported_hps } => {
                                 let out = coord.handle_submit_share(&worker_id, &job_id, nonce, reported_hps).await;
+                                let out_difficulty = out.share_difficulty;
                                 let ack = PoolServerMsg::ShareAck {
                                     req_id,
                                     accepted: out.accepted,
@@ -408,7 +413,13 @@ async fn handle_worker_socket(mut ws: WebSocket, coord: Arc<PoolCoordinator>, ip
                                 if !send_json(&mut ws, &ack).await {
                                     break;
                                 }
+                                coord.note_difficulty_announced(&worker_id, out_difficulty);
                             }
+                        }
+                    }
+                    Some(Ok(Message::Pong(_))) => {
+                        if let Some(sent) = ping_sent_at.take() {
+                            coord.note_worker_rtt(&worker_id, sent.elapsed());
                         }
                     }
                     Some(Ok(Message::Ping(p))) => {

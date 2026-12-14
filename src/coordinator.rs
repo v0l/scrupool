@@ -118,7 +118,14 @@ pub struct PublishedJob {
 }
 
 const DIFFICULTY_HISTORY_LEN: usize = 8;
-const GRACE_WINDOW: Duration = Duration::from_secs(10);
+const RTT_SAMPLES: usize = 4;
+
+#[derive(Debug, Clone)]
+pub struct RetiredDifficulty {
+    pub difficulty: u64,
+    pub retired_at: Instant,
+    pub learned_at: Option<Instant>,
+}
 
 #[derive(Debug, Clone)]
 pub struct ConnectedWorker {
@@ -129,7 +136,8 @@ pub struct ConnectedWorker {
     pub agent: String,
     pub reported_hps: u64,
     pub share_difficulty: u64,
-    pub difficulty_history: VecDeque<(u64, Instant)>,
+    pub difficulty_history: VecDeque<RetiredDifficulty>,
+    pub rtt_samples: VecDeque<Duration>,
     pub diff_changed_at: Instant,
     pub round_best_diff: u64,
     pub connected_at: Instant,
@@ -141,7 +149,11 @@ pub struct ConnectedWorker {
 impl ConnectedWorker {
     pub fn set_share_difficulty(&mut self, new_difficulty: u64) {
         let now = Instant::now();
-        self.difficulty_history.push_back((self.share_difficulty, now));
+        self.difficulty_history.push_back(RetiredDifficulty {
+            difficulty: self.share_difficulty,
+            retired_at: now,
+            learned_at: None,
+        });
         while self.difficulty_history.len() > DIFFICULTY_HISTORY_LEN {
             self.difficulty_history.pop_front();
         }
@@ -149,11 +161,39 @@ impl ConnectedWorker {
         self.diff_changed_at = now;
     }
 
-    pub fn difficulties_in_grace(&self, window: Duration) -> impl Iterator<Item = u64> + '_ {
+    pub fn note_difficulty_announced(&mut self, difficulty: u64, at: Instant) {
+        if difficulty != self.share_difficulty {
+            return;
+        }
+        for retired in self.difficulty_history.iter_mut().filter(|r| r.learned_at.is_none()) {
+            retired.learned_at = Some(at);
+        }
+    }
+
+    pub fn note_rtt(&mut self, rtt: Duration) {
+        self.rtt_samples.push_back(rtt);
+        while self.rtt_samples.len() > RTT_SAMPLES {
+            self.rtt_samples.pop_front();
+        }
+    }
+
+    pub fn grace_rtt(&self) -> Option<Duration> {
+        self.rtt_samples.iter().copied().max()
+    }
+
+    pub fn difficulties_in_grace(
+        &self,
+        received_at: Instant,
+        rtt_fallback: Duration,
+    ) -> impl Iterator<Item = u64> + '_ {
+        let rtt = self.grace_rtt().unwrap_or(rtt_fallback);
         self.difficulty_history
             .iter()
-            .filter(move |(_, retired_at)| retired_at.elapsed() <= window)
-            .map(|(d, _)| *d)
+            .filter(move |r| {
+                r.learned_at
+                    .is_none_or(|learned| received_at.saturating_duration_since(learned) <= rtt)
+            })
+            .map(|r| r.difficulty)
     }
 
     pub fn nonce_range(&self) -> (u64, u64) {
@@ -956,6 +996,7 @@ impl PoolCoordinator {
             reported_hps,
             share_difficulty: start_diff,
             difficulty_history: VecDeque::new(),
+            rtt_samples: VecDeque::new(),
             diff_changed_at: now,
             round_best_diff: 0,
             connected_at: now,
@@ -1073,6 +1114,18 @@ impl PoolCoordinator {
 
     pub fn worker_state(&self, worker_id: &str) -> Option<ConnectedWorker> {
         self.inner.lock().unwrap().workers.get(worker_id).cloned()
+    }
+
+    pub fn note_difficulty_announced(&self, worker_id: &str, difficulty: u64) {
+        if let Some(w) = self.inner.lock().unwrap().workers.get_mut(worker_id) {
+            w.note_difficulty_announced(difficulty, Instant::now());
+        }
+    }
+
+    pub fn note_worker_rtt(&self, worker_id: &str, rtt: Duration) {
+        if let Some(w) = self.inner.lock().unwrap().workers.get_mut(worker_id) {
+            w.note_rtt(rtt);
+        }
     }
 
     pub fn verifiers(&self) -> &VerifierPool {
@@ -1440,7 +1493,7 @@ impl PoolCoordinator {
         let previous: Vec<String> = worker
             .difficulty_history
             .iter()
-            .map(|(d, at)| format!("{d}@{}ms", at.elapsed().as_millis()))
+            .map(|r| format!("{}@{}ms", r.difficulty, r.retired_at.elapsed().as_millis()))
             .collect();
         eprintln!(
             "[pool] share rejected reason=\"{reason}\" worker={} address={} share_diff={} worker_diff={} previous_diffs=[{}] ms_since_change={} job_age_ms={}",
@@ -1624,13 +1677,13 @@ impl PoolCoordinator {
         let target_for = |d: u64| effective_share_target(d, header.target_bits).ok();
         let met = |d: u64| target_for(d).is_some_and(|t| hash_val <= t);
         let in_grace_credit = worker
-            .difficulties_in_grace(GRACE_WINDOW)
+            .difficulties_in_grace(started, self.config.keepalive_interval())
             .filter(|d| *d < worker.share_difficulty && met(*d))
             .max();
         let meets_older = worker
             .difficulty_history
             .iter()
-            .any(|(d, _)| *d < worker.share_difficulty && met(*d));
+            .any(|r| r.difficulty < worker.share_difficulty && met(r.difficulty));
         let credited_diff = if hash_val <= cur_target {
             worker.share_difficulty
         } else if let Some(d) = in_grace_credit {

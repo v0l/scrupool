@@ -111,8 +111,10 @@ async fn rejects_after_two_retargets_are_counted_by_cause() {
     assert!(table[1].1);
     assert_eq!(count(&pool, "low_difficulty"), 0);
 
-    tokio::time::sleep(Duration::from_millis(10_200)).await;
-    let late = submit("found at diff 20, after 10 s", nonces.between_steps[1]).await;
+    pool.coord.note_worker_rtt(&worker.worker_id, Duration::from_millis(50));
+    pool.coord.note_difficulty_announced(&worker.worker_id, 400);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let late = submit("found at diff 20, 200 ms after ack, rtt 50 ms", nonces.between_steps[1]).await;
     println!("{:<40} accepted={} reason={:?}", late.0, late.1, late.2);
     assert!(!late.1);
     assert_eq!(late.2.as_deref(), Some("low difficulty share (outside grace window)"));
