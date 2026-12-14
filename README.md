@@ -42,7 +42,7 @@ The rev is written in `Cargo.toml` (`rev = "..."`), in `Cargo.lock` and once in 
 scripts/check-scruple-rev.sh
 ```
 
-The same check runs in `cargo test --test scruple_rev`. The current pin is release `v0.0.7`, commit `3a92cb1f1657b0bc10237f4e6d85651565ebb11e`.
+The same check runs in `cargo test --test scruple_rev`. The current pin is the upstream master merge of the `wait_tip` and shared verifier work, commit `dfd6d91aef9c41b175edddad2f033bd7c819b7d4`.
 
 ### Docker
 
