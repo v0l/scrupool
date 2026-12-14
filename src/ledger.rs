@@ -17,6 +17,8 @@ const PAYOUTS_TABLE: TableDefinition<u64, &[u8]> = TableDefinition::new("payouts
 const META_TABLE: TableDefinition<&str, u64> = TableDefinition::new("meta");
 
 const META_NEXT_SHARE_SEQ: &str = "next_share_seq";
+const META_SCHEMA_VERSION: &str = "schema_version";
+pub const LEDGER_SCHEMA_VERSION: u64 = 1;
 const META_NEXT_PAYOUT_SEQ: &str = "next_payout_seq";
 const AUDIT_TABLE: TableDefinition<u64, &[u8]> = TableDefinition::new("admin_audit");
 const ADMIN_STATE_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("admin_state");
@@ -588,7 +590,26 @@ impl PoolLedger {
             std::fs::create_dir_all(parent).map_err(|e| LedgerError::Db(e.to_string()))?;
         }
         let db = Database::create(path)?;
+        let stored_schema = {
+            let read = db.begin_read()?;
+            match read.open_table(META_TABLE) {
+                Ok(meta) => meta.get(META_SCHEMA_VERSION)?.map(|v| v.value()),
+                Err(redb::TableError::TableDoesNotExist(_)) => None,
+                Err(e) => return Err(e.into()),
+            }
+        };
+        if let Some(v) = stored_schema.filter(|v| *v > LEDGER_SCHEMA_VERSION) {
+            return Err(LedgerError::Invalid(format!(
+                "ledger schema {v} is newer than this build supports ({LEDGER_SCHEMA_VERSION}); restore a ledger backup taken before the upgrade or run the newer image"
+            )));
+        }
         let tx = db.begin_write()?;
+        {
+            let mut meta = tx.open_table(META_TABLE)?;
+            if stored_schema != Some(LEDGER_SCHEMA_VERSION) {
+                meta.insert(META_SCHEMA_VERSION, LEDGER_SCHEMA_VERSION)?;
+            }
+        }
         {
             let _ = tx.open_table(SHARES_TABLE)?;
             let mut blocks = tx.open_table(BLOCKS_TABLE)?;
@@ -1576,6 +1597,36 @@ mod tests {
         let b = WorkBucket { work: 3000, accepted: 1, rejected: 0 };
         let points = aggregate_rates(&[(0, b), (10_000, b)], 3000, 3599, 300, 30);
         assert!(points.iter().all(|p| p.hps == 0));
+    }
+
+    #[test]
+    fn open_refuses_a_ledger_from_a_newer_schema_and_leaves_it_untouched() {
+        let (l, dir) = open_ledger("newerschema");
+        l.record_accepted_share("addr", "a", "x", 200, 200, 1, 1100, 1000).unwrap();
+        {
+            let tx = l.db.begin_write().unwrap();
+            {
+                let mut meta = tx.open_table(META_TABLE).unwrap();
+                meta.insert(META_SCHEMA_VERSION, LEDGER_SCHEMA_VERSION + 1).unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        drop(l);
+        let path = dir.join("pool.redb");
+        let err = PoolLedger::open(&path).err().expect("newer schema must be refused");
+        assert!(err.to_string().contains("newer than this build"), "{err}");
+        let tx = Database::open(&path).unwrap().begin_read().unwrap();
+        let meta = tx.open_table(META_TABLE).unwrap();
+        assert_eq!(meta.get(META_SCHEMA_VERSION).unwrap().unwrap().value(), LEDGER_SCHEMA_VERSION + 1);
+    }
+
+    #[test]
+    fn open_stamps_the_schema_version_on_a_ledger_without_one() {
+        let (l, dir) = open_ledger("stampschema");
+        drop(l);
+        let tx = Database::open(dir.join("pool.redb")).unwrap().begin_read().unwrap();
+        let meta = tx.open_table(META_TABLE).unwrap();
+        assert_eq!(meta.get(META_SCHEMA_VERSION).unwrap().unwrap().value(), LEDGER_SCHEMA_VERSION);
     }
 
     #[test]

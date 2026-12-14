@@ -67,8 +67,56 @@ docker compose up -d --build
 | `MAX_CONNS_PER_IP` | connections per source IP | `32` |
 | `NODE_DATA`, `POOL_DATA` | host directories for node and pool state | `./node-data`, `./pool-data` |
 | `DATA_UID`, `DATA_GID` | user the containers run as | `10001` |
+| `POOL_IMAGE`, `NODE_IMAGE` | image names the services build and run | `scrupool`, `scrupool-node` |
+| `INITIAL_SHARE_DIFF` | starting share difficulty for a new worker | `8192` |
+| `PAYOUT_INTERVAL_SECS` | how often maturity and payouts are checked | `15` |
 
 The `pool` image alone is also usable. It runs as user 10001, keeps state in the `/data` volume and listens on `0.0.0.0:8334`.
+
+### Backup, restore and rollback
+
+`scripts/restore-drill.sh` runs every step below against a throwaway devnet stack (temp directories, its own compose project and ports, nothing leaves the machine) and fails on the first mismatch. It needs docker, jq and rsync and takes about five minutes. Set `KEEP=1` to keep its temp directory.
+
+Back up with the pool stopped, so the ledger file is consistent. Copy the ledger, the wallet and the mnemonic, and keep the mnemonic offline too:
+
+```bash
+docker compose stop pool
+mkdir -p backup && cp "$POOL_DATA/pool.redb" "$POOL_DATA/pool-wallet.json" "$POOL_DATA/pool-wallet.mnemonic" backup/
+docker compose start pool
+```
+
+Check a backup against the node without touching the live ledger:
+
+```bash
+docker compose run --rm --no-deps -T -v "$PWD/backup:/backup" --entrypoint scrupool pool \
+  ledger verify --network "$NETWORK" --ledger /backup/pool.redb --node-rpc "node:${RPC_PORT}" --rpc-cookie /node/.cookie
+```
+
+Restore after losing the pool data directory. The wallet is rebuilt from the mnemonic with the node image's `wallet recover`, then `wallet rescan` finds its outputs on the node, then the ledger and mnemonic are copied back:
+
+```bash
+docker compose stop pool
+docker compose run --rm --no-deps -T -v "$POOL_DATA:/pool" --entrypoint scruple node \
+  wallet recover --wallet /pool/pool-wallet.json < backup/pool-wallet.mnemonic
+docker compose run --rm --no-deps -T -v "$POOL_DATA:/pool" --entrypoint scruple node \
+  wallet rescan --network "$NETWORK" --rpc "node:${RPC_PORT}" --data-dir /data --wallet /pool/pool-wallet.json
+cp backup/pool-wallet.mnemonic backup/pool.redb "$POOL_DATA/"
+chmod 600 "$POOL_DATA/pool-wallet.mnemonic"
+docker compose start pool
+```
+
+Upgrade with a backup and a `prev` tag of the running image, roll back by putting the tag back:
+
+```bash
+docker tag scrupool scrupool:prev
+docker compose up -d --build pool
+
+docker compose stop pool
+docker tag scrupool:prev scrupool
+docker compose up -d --no-build pool
+```
+
+The ledger stores a schema number in its `meta` table. A build refuses to open a ledger with a newer schema than it knows: the pool exits with `ledger schema N is newer than this build supports` and leaves the ledger content unchanged. If an upgrade moved the schema, a rollback therefore needs the ledger backup taken before the upgrade: stop the pool, copy `pool.redb` back, and start it. Shares and payouts made after that backup are lost from the ledger, so pause payouts before upgrading a schema.
 
 ## Settings
 
