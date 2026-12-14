@@ -117,6 +117,9 @@ pub struct PublishedJob {
     pub clean_epoch: u64,
 }
 
+const DIFFICULTY_HISTORY_LEN: usize = 8;
+const GRACE_WINDOW: Duration = Duration::from_secs(10);
+
 #[derive(Debug, Clone)]
 pub struct ConnectedWorker {
     pub worker_id: String,
@@ -126,7 +129,7 @@ pub struct ConnectedWorker {
     pub agent: String,
     pub reported_hps: u64,
     pub share_difficulty: u64,
-    pub prev_share_difficulty: u64,
+    pub difficulty_history: VecDeque<(u64, Instant)>,
     pub diff_changed_at: Instant,
     pub round_best_diff: u64,
     pub connected_at: Instant,
@@ -136,6 +139,23 @@ pub struct ConnectedWorker {
 }
 
 impl ConnectedWorker {
+    pub fn set_share_difficulty(&mut self, new_difficulty: u64) {
+        let now = Instant::now();
+        self.difficulty_history.push_back((self.share_difficulty, now));
+        while self.difficulty_history.len() > DIFFICULTY_HISTORY_LEN {
+            self.difficulty_history.pop_front();
+        }
+        self.share_difficulty = new_difficulty;
+        self.diff_changed_at = now;
+    }
+
+    pub fn difficulties_in_grace(&self, window: Duration) -> impl Iterator<Item = u64> + '_ {
+        self.difficulty_history
+            .iter()
+            .filter(move |(_, retired_at)| retired_at.elapsed() <= window)
+            .map(|(d, _)| *d)
+    }
+
     pub fn nonce_range(&self) -> (u64, u64) {
         let s = (u64::from(self.slot) << 40).max(1u64 << 40);
         let e = s | ((1u64 << 40) - 1);
@@ -935,7 +955,7 @@ impl PoolCoordinator {
             agent,
             reported_hps,
             share_difficulty: start_diff,
-            prev_share_difficulty: start_diff,
+            difficulty_history: VecDeque::new(),
             diff_changed_at: now,
             round_best_diff: 0,
             connected_at: now,
@@ -976,9 +996,7 @@ impl PoolCoordinator {
                 if ideal.saturating_mul(2) < w.share_difficulty
                     || ideal > w.share_difficulty.saturating_mul(2)
                 {
-                    w.prev_share_difficulty = w.share_difficulty;
-                    w.share_difficulty = ideal;
-                    w.diff_changed_at = Instant::now();
+                    w.set_share_difficulty(ideal);
                     w.window_started = Instant::now();
                     return Some(ideal);
                 }
@@ -1419,13 +1437,18 @@ impl PoolCoordinator {
         } else {
             "low difficulty share (above target)"
         };
+        let previous: Vec<String> = worker
+            .difficulty_history
+            .iter()
+            .map(|(d, at)| format!("{d}@{}ms", at.elapsed().as_millis()))
+            .collect();
         eprintln!(
-            "[pool] share rejected reason=\"{reason}\" worker={} address={} share_diff={} worker_diff={} previous_diff={} ms_since_change={} job_age_ms={}",
+            "[pool] share rejected reason=\"{reason}\" worker={} address={} share_diff={} worker_diff={} previous_diffs=[{}] ms_since_change={} job_age_ms={}",
             worker.worker_name,
             worker.address,
             hash_difficulty_approx(hash),
             worker.share_difficulty,
-            worker.prev_share_difficulty,
+            previous.join(","),
             changed_ago.as_millis(),
             job_age.as_millis(),
         );
@@ -1598,20 +1621,27 @@ impl PoolCoordinator {
 
         let hash_val = U256::from_be_bytes(&hash);
         let changed_ago = worker.diff_changed_at.elapsed();
-        let meets_previous = worker.prev_share_difficulty < worker.share_difficulty
-            && effective_share_target(worker.prev_share_difficulty, header.target_bits)
-                .is_ok_and(|t| hash_val <= t);
+        let target_for = |d: u64| effective_share_target(d, header.target_bits).ok();
+        let met = |d: u64| target_for(d).is_some_and(|t| hash_val <= t);
+        let in_grace_credit = worker
+            .difficulties_in_grace(GRACE_WINDOW)
+            .filter(|d| *d < worker.share_difficulty && met(*d))
+            .max();
+        let meets_older = worker
+            .difficulty_history
+            .iter()
+            .any(|(d, _)| *d < worker.share_difficulty && met(*d));
         let credited_diff = if hash_val <= cur_target {
             worker.share_difficulty
-        } else if changed_ago <= Duration::from_secs(10) && meets_previous {
-            worker.prev_share_difficulty
+        } else if let Some(d) = in_grace_credit {
+            d
         } else {
             return self.reject_low_difficulty(
                 &worker,
                 &hash,
                 job_age,
                 changed_ago,
-                meets_previous,
+                meets_older,
                 now_secs,
             );
         };
@@ -1714,9 +1744,7 @@ impl PoolCoordinator {
                     let updated = ((w.share_difficulty as f64) * ratio).round() as u64;
                     let new_diff = updated.max(min_d);
                     if new_diff != w.share_difficulty {
-                        w.prev_share_difficulty = w.share_difficulty;
-                        w.share_difficulty = new_diff;
-                        w.diff_changed_at = Instant::now();
+                        w.set_share_difficulty(new_diff);
                     }
                     w.window_shares = 0;
                     w.window_started = Instant::now();
