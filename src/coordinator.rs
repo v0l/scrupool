@@ -1405,6 +1405,43 @@ impl PoolCoordinator {
         outcome
     }
 
+    fn reject_low_difficulty(
+        &self,
+        worker: &ConnectedWorker,
+        hash: &Hash32,
+        job_age: Duration,
+        changed_ago: Duration,
+        outside_grace: bool,
+        now_secs: u64,
+    ) -> ShareSubmitOutcome {
+        let reason = if outside_grace {
+            "low difficulty share (outside grace window)"
+        } else {
+            "low difficulty share (above target)"
+        };
+        eprintln!(
+            "[pool] share rejected reason=\"{reason}\" worker={} address={} share_diff={} worker_diff={} previous_diff={} ms_since_change={} job_age_ms={}",
+            worker.worker_name,
+            worker.address,
+            hash_difficulty_approx(hash),
+            worker.share_difficulty,
+            worker.prev_share_difficulty,
+            changed_ago.as_millis(),
+            job_age.as_millis(),
+        );
+        let account = self
+            .ledger
+            .record_rejected_share(&worker.address, &worker.worker_name, now_secs)
+            .unwrap_or_default();
+        ShareSubmitOutcome {
+            accepted: false,
+            block_found: false,
+            share_difficulty: worker.share_difficulty,
+            account,
+            reason: Some(reason.into()),
+        }
+    }
+
     async fn submit_share_stages(
         &self,
         worker_id: &str,
@@ -1417,7 +1454,7 @@ impl PoolCoordinator {
         let now_secs = now_unix_secs();
 
         // 1. Validate worker, nonce slice, and duplicate nonce against matching job.
-        let (worker, header, seed, block_snapshot, is_superseded) = {
+        let (worker, header, seed, block_snapshot, is_superseded, job_age) = {
             let lock_started = Instant::now();
             let mut guard = self.inner.lock().unwrap();
             times.state_lock_wait = lock_started.elapsed();
@@ -1500,7 +1537,7 @@ impl PoolCoordinator {
 
             let mut hdr = job.block.header.clone();
             hdr.nonce = nonce;
-            (worker_snap, hdr, job.seed, job.block.clone(), is_superseded)
+            (worker_snap, hdr, job.seed, job.block.clone(), is_superseded, job.created_at.elapsed())
         };
 
         // 2. Verify RandomX PoW hash in Light mode behind bounded semaphore.
@@ -1560,39 +1597,23 @@ impl PoolCoordinator {
         };
 
         let hash_val = U256::from_be_bytes(&hash);
+        let changed_ago = worker.diff_changed_at.elapsed();
+        let meets_previous = worker.prev_share_difficulty < worker.share_difficulty
+            && effective_share_target(worker.prev_share_difficulty, header.target_bits)
+                .is_ok_and(|t| hash_val <= t);
         let credited_diff = if hash_val <= cur_target {
             worker.share_difficulty
-        } else if worker.diff_changed_at.elapsed() <= Duration::from_secs(10)
-            && worker.prev_share_difficulty < worker.share_difficulty
-        {
-            match effective_share_target(worker.prev_share_difficulty, header.target_bits) {
-                Ok(grace_target) if hash_val <= grace_target => worker.prev_share_difficulty,
-                _ => {
-                    let acct = self
-                        .ledger
-                        .record_rejected_share(&worker.address, &worker.worker_name, now_secs)
-                        .unwrap_or_default();
-                    return ShareSubmitOutcome {
-                        accepted: false,
-                        block_found: false,
-                        share_difficulty: worker.share_difficulty,
-                        account: acct,
-                        reason: Some("low difficulty share (above target)".into()),
-                    };
-                }
-            }
+        } else if changed_ago <= Duration::from_secs(10) && meets_previous {
+            worker.prev_share_difficulty
         } else {
-            let acct = self
-                .ledger
-                .record_rejected_share(&worker.address, &worker.worker_name, now_secs)
-                .unwrap_or_default();
-            return ShareSubmitOutcome {
-                accepted: false,
-                block_found: false,
-                share_difficulty: worker.share_difficulty,
-                account: acct,
-                reason: Some("low difficulty share (above target)".into()),
-            };
+            return self.reject_low_difficulty(
+                &worker,
+                &hash,
+                job_age,
+                changed_ago,
+                meets_previous,
+                now_secs,
+            );
         };
 
         let roll_diff = hash_difficulty_approx(&hash);

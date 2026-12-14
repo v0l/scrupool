@@ -32,7 +32,7 @@ An invalid first frame, a wrong protocol string or an address that is not valid 
 | `pong` | `ts`, `pool_hps`, `workers`, `pending_grains` |
 | `error` | `code`, `message` |
 
-`clean_jobs` is true when the previous work is stale and must be dropped. `reason` on a rejected share is one of: unknown worker session, nonce outside assigned worker slice, stale or unknown job_id, duplicate share, low difficulty share (above target), or a RandomX verify error.
+`clean_jobs` is true when the previous work is stale and must be dropped. `reason` on a rejected share is one of: unknown worker session, nonce outside assigned worker slice, stale or unknown job_id, duplicate share, low difficulty share (above target), low difficulty share (outside grace window), or a RandomX verify error.
 
 ## Nonces and difficulty
 
