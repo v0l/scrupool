@@ -114,7 +114,6 @@ impl Harness {
             worker_idle_secs: 90,
             wallet_passphrase: None,
             expose_public_miners: false,
-            admin_listen: None,
             admin_pubkeys: Vec::new(),
             admin_web_dir: "web/dist-admin".into(),
             admin_window_secs: 60,

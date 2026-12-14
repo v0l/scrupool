@@ -33,7 +33,8 @@ pub fn build_router(coord: Arc<PoolCoordinator>) -> Router {
     let site = SiteInfo::new(coord.config.site_url.as_deref(), &coord.config.pool_name);
     let web = WebState::new(site, coord.config.web_dir.clone());
     let spa = Router::new().fallback(get(serve_spa)).with_state(web);
-    api_router(coord).merge(spa)
+    let admin = crate::admin::admin_router(Arc::clone(&coord)).unwrap_or_default();
+    api_router(coord).merge(admin).merge(spa)
 }
 
 pub async fn serve(listener: tokio::net::TcpListener, coord: Arc<PoolCoordinator>) -> std::io::Result<()> {

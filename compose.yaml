@@ -47,10 +47,8 @@ services:
       SCRUPLE_POOL_PAYOUT_COOLDOWN_SECS: ${PAYOUT_COOLDOWN_SECS:-1800}
       SCRUPLE_POOL_MAX_CONNS_PER_IP: ${MAX_CONNS_PER_IP:-32}
       SCRUPLE_POOL_ADMIN_PUBKEYS: ${ADMIN_PUBKEYS:-}
-      SCRUPLE_POOL_ADMIN_LISTEN: ${ADMIN_PUBKEYS:+0.0.0.0:8335}
     ports:
       - "127.0.0.1:${POOL_PORT:-8334}:8334"
-      - "127.0.0.1:${ADMIN_PORT:-8335}:8335"
     volumes:
       - ${POOL_DATA:-./pool-data}:/data
       - ${NODE_DATA:-./node-data}:/node:ro

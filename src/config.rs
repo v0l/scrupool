@@ -122,10 +122,6 @@ pub struct PoolConfig {
     )]
     pub expose_public_miners: bool,
 
-    /// Admin HTTP bind address, served only when `--admin-pubkeys` is set (for example `127.0.0.1:8335`)
-    #[arg(long, env = "SCRUPLE_POOL_ADMIN_LISTEN")]
-    pub admin_listen: Option<String>,
-
     /// Comma separated hex or npub public keys allowed to sign admin requests (empty disables the admin routes)
     #[arg(
         long,

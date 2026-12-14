@@ -151,14 +151,13 @@ Every setting is a flag or an environment variable. The flag wins.
 | `--wallet-passphrase` | `SCRUPLE_POOL_WALLET_PASSPHRASE` | none | encrypts `pool-wallet.json` at rest |
 | `--expose-public-miners` | `SCRUPLE_POOL_EXPOSE_PUBLIC_MINERS` | `false` | show shortened addresses, worker names and the fee address on the public API |
 | `--admin-pubkeys` | `SCRUPLE_POOL_ADMIN_PUBKEYS` | none | comma separated hex or npub keys allowed to call the admin API. Empty means the admin routes do not exist. A bad entry stops the start |
-| `--admin-listen` | `SCRUPLE_POOL_ADMIN_LISTEN` | none | separate bind address for the admin API, for example `127.0.0.1:8335`. Never on the public port |
 | `--admin-window-secs` | `SCRUPLE_POOL_ADMIN_WINDOW_SECS` | `60` | how far a signed request time may differ from now, at most 60 |
 
 ## Operator API
 
-The admin API listens only on `--admin-listen` and only when `--admin-pubkeys` is set. Every request carries `Authorization: Nostr <base64 event>`, a NIP-98 event (kind 27235) with the absolute `u` URL, the `method`, and for any request with a body or a write a `payload` tag holding the sha256 of the body. A key outside the list gets 403, a bad or reused event 401, and ten failures from one address within the window lock it out for the rest of the window.
+The admin API is served on the main listener under `/admin`, and only when `--admin-pubkeys` is set. Every request carries `Authorization: Nostr <base64 event>`, a NIP-98 event (kind 27235) with the absolute `u` URL, the `method`, and for any request with a body or a write a `payload` tag holding the sha256 of the body. A key outside the list gets 403, a bad or reused event 401, and ten failures from one address within the window lock it out for the rest of the window.
 
-The URL that is signed comes from `--site-url` when set, otherwise from the `Host` and `X-Forwarded-Proto` headers. Behind a proxy, set `--site-url` to the address the operator uses.
+The URL that is signed comes from the `Host` and `X-Forwarded-Proto` headers of the request, and `--site-url` is accepted as well when set. The operator page signs against the address it is opened on, so the admin works at whatever host you reach it through.
 
 For a shell, `scrupool admin-token --nsec-file <path or -> GET <url> [body]` prints the header. It reads the secret key from a file or stdin, is for local use only, and the key never goes on the command line.
 
@@ -179,7 +178,7 @@ Write routes, all `POST` with a JSON body that must contain `"confirm": true`, a
 
 `GET /admin/api/v1/controls` shows the pause flag, the current settings, their bounds and the restrictions. There is no route that edits balances, exports the wallet or spends outside the settlement code.
 
-The operator page is `web/admin`, built by `bun run build` into `web/dist-admin` and served from `--admin-web-dir` on the admin listener only. It signs each request with a NIP-07 browser extension. With the compose file, set `ADMIN_PUBKEYS` in `.env` and the admin port is published on `127.0.0.1:${ADMIN_PORT:-8335}` only; put a proxy with TLS in front of it and set `SITE_URL` to the address the operator uses.
+The operator page is `web/admin`, built by `bun run build` into `web/dist-admin` and served from `--admin-web-dir` under `/admin` on the main listener. It signs each request with a NIP-07 browser extension. With the compose file, set `ADMIN_PUBKEYS` in `.env` and open `https://your-pool/admin` through the same proxy and TLS as the public dashboard; the admin is no longer on a separate port.
 
 Read routes, all `GET`: `/admin/api/v1/whoami`, `health` (node, template, process), `miners`, `shares` (rates, rejects by reason, verify queue and latency), `blocks`, `ledger` (balances owed, payouts, fees), `wallet` (spendable balance and solvency, read from the node), `audit` and `audit.jsonl`.
 

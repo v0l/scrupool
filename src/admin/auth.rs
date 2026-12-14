@@ -151,6 +151,24 @@ struct SeenEvents {
     expires: HashMap<[u8; 32], u64>,
 }
 
+fn host_origin(headers: &HeaderMap) -> String {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .filter(|h| {
+            !h.is_empty()
+                && h.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':'))
+        })
+        .unwrap_or("localhost");
+    let scheme = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .filter(|p| matches!(*p, "http" | "https"))
+        .unwrap_or("http");
+    format!("{scheme}://{host}")
+}
+
 impl SeenEvents {
     fn admit(&mut self, id: [u8; 32], now: u64, expires_at: u64) -> Result<(), AuthError> {
         if self.expires.get(&id).is_some_and(|&exp| exp > now) {
@@ -251,8 +269,12 @@ impl AdminAuth {
             .into()
     }
 
-    pub fn expected_url(&self, headers: &HeaderMap, path_and_query: &str) -> String {
-        format!("{}{}", self.site.resolve_url(headers), path_and_query)
+    pub fn expected_urls(&self, headers: &HeaderMap, path_and_query: &str) -> Vec<String> {
+        let mut urls = vec![format!("{}{}", host_origin(headers), path_and_query)];
+        if let Some(configured) = &self.site.url {
+            urls.push(format!("{configured}{path_and_query}"));
+        }
+        urls
     }
 
     pub fn authorize(
@@ -260,7 +282,7 @@ impl AdminAuth {
         source: IpAddr,
         authorization: Option<&str>,
         method: &str,
-        url: &str,
+        urls: &[String],
         body: &[u8],
         now: u64,
     ) -> Result<AdminIdentity, AuthError> {
@@ -272,7 +294,7 @@ impl AdminAuth {
         {
             return Err(AuthError::RateLimited);
         }
-        let outcome = self.check(authorization, method, url, body, now);
+        let outcome = self.check(authorization, method, urls, body, now);
         if outcome.is_err() {
             self.failures
                 .lock()
@@ -286,7 +308,7 @@ impl AdminAuth {
         &self,
         authorization: Option<&str>,
         method: &str,
-        url: &str,
+        urls: &[String],
         body: &[u8],
         now: u64,
     ) -> Result<AdminIdentity, AuthError> {
@@ -310,7 +332,8 @@ impl AdminAuth {
         if event.created_at.abs_diff(now) > self.window_secs {
             return Err(AuthError::Stale);
         }
-        if single_tag(&event.tags, "u").ok_or(AuthError::Malformed)? != url {
+        let u_tag = single_tag(&event.tags, "u").ok_or(AuthError::Malformed)?;
+        if !urls.iter().any(|u| u == u_tag) {
             return Err(AuthError::WrongUrl);
         }
         if single_tag(&event.tags, "method").ok_or(AuthError::Malformed)? != method {
@@ -406,12 +429,12 @@ pub async fn require_admin(
         .path_and_query()
         .map_or("/", |pq| pq.as_str())
         .to_owned();
-    let url = auth.expected_url(&parts.headers, &path_and_query);
+    let urls = auth.expected_urls(&parts.headers, &path_and_query);
     let authorization = parts
         .headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok());
-    match auth.authorize(source, authorization, parts.method.as_str(), &url, &bytes, now) {
+    match auth.authorize(source, authorization, parts.method.as_str(), &urls, &bytes, now) {
         Ok(identity) => {
             let mut req = Request::from_parts(parts, Body::from(bytes));
             req.extensions_mut().insert(identity);

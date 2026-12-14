@@ -66,6 +66,16 @@ fn router_with(web_dir: PathBuf, site_url: Option<&str>) -> axum::Router {
     build_router(PoolCoordinator::open(cfg).unwrap())
 }
 
+fn router_with_admin(web_dir: PathBuf, admin_web_dir: PathBuf) -> axum::Router {
+    let mut cfg = PoolConfig::try_parse_from(["scrupool", "--network", "mainnet"]).unwrap();
+    cfg.data_dir = temp_dir("data");
+    cfg.pool_name = "scruple.eu".into();
+    cfg.web_dir = web_dir;
+    cfg.admin_web_dir = admin_web_dir;
+    cfg.admin_pubkeys = vec!["0000000000000000000000000000000000000000000000000000000000000003".into()];
+    build_router(PoolCoordinator::open(cfg).unwrap())
+}
+
 fn router(site_url: Option<&str>) -> axum::Router {
     router_with(fixture_web_dir(), site_url)
 }
@@ -186,6 +196,28 @@ async fn admin_paths_are_never_served_on_the_public_port() {
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
         assert!(!body.contains("<html"), "{path}");
     }
+}
+
+#[tokio::test]
+async fn the_admin_ui_and_api_are_served_on_the_main_listener_when_pubkeys_are_set() {
+    let admin_web = temp_dir("admin_web");
+    write(
+        &admin_web,
+        "index.html",
+        b"<!doctype html><html><head><title>Pool operator</title></head><body><div id=\"app\"></div></body></html>",
+    );
+    let app = router_with_admin(fixture_web_dir(), admin_web);
+
+    let (status, _, body) = get(&app, "/admin", "scruple.eu").await;
+    assert_eq!(status, StatusCode::OK, "/admin must serve the operator page");
+    assert!(body.contains("Pool operator"), "{body}");
+
+    let (status, _, body) = get(&app, "/admin/api/v1/health", "scruple.eu").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "the API still needs a signed request");
+    assert!(body.contains("error"), "{body}");
+
+    let (status, _, _) = get(&app, "/", "scruple.eu").await;
+    assert_eq!(status, StatusCode::OK, "the public dashboard is unaffected");
 }
 
 #[tokio::test]

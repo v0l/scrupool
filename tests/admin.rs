@@ -11,6 +11,7 @@ use secp256k1::{Keypair, Secp256k1, SecretKey};
 use tower::ServiceExt;
 
 const SITE: &str = "https://pool.example";
+const ADMIN_ORIGIN: &str = "http://pool.example";
 const SECRET_A: &str = "0000000000000000000000000000000000000000000000000000000000000003";
 const SECRET_B: &str = "b7e151628aed2a6abf7158809cf4f3c762e7160f38b4da56a784d9045190cfef";
 
@@ -48,7 +49,7 @@ fn app(admins: &[String]) -> (axum::Router, std::sync::Arc<PoolCoordinator>) {
 }
 
 fn header_for(sk: &SecretKey, method: &str, path: &str, body: Option<&[u8]>) -> String {
-    let event = sign_request(sk, now_unix_secs(), method, &format!("{SITE}{path}"), body);
+    let event = sign_request(sk, now_unix_secs(), method, &format!("{ADMIN_ORIGIN}{path}"), body);
     authorization_header(&event)
 }
 
@@ -126,7 +127,7 @@ async fn valid_signature_from_an_unlisted_key_is_403() {
 }
 
 fn tampered(sk: &SecretKey, edit: impl FnOnce(&mut NostrEvent)) -> String {
-    let mut event = sign_request(sk, now_unix_secs(), "GET", &format!("{SITE}/admin/api/v1/health"), None);
+    let mut event = sign_request(sk, now_unix_secs(), "GET", &format!("{ADMIN_ORIGIN}/admin/api/v1/health"), None);
     edit(&mut event);
     authorization_header(&event)
 }
@@ -138,10 +139,10 @@ async fn tampered_events_are_401() {
     let sk = secret(SECRET_A);
     let cases: Vec<(&str, String)> = vec![
         ("kind", tampered(&sk, |e| e.kind = 1)),
-        ("url", tampered(&sk, |e| e.tags[0][1] = format!("{SITE}/admin/api/v1/audit"))),
+        ("url", tampered(&sk, |e| e.tags[0][1] = format!("{ADMIN_ORIGIN}/admin/api/v1/audit"))),
         ("method", tampered(&sk, |e| e.tags[1][1] = "POST".into())),
-        ("stale", authorization_header(&sign_request(&sk, now_unix_secs() - 3600, "GET", &format!("{SITE}{path}"), None))),
-        ("future", authorization_header(&sign_request(&sk, now_unix_secs() + 3600, "GET", &format!("{SITE}{path}"), None))),
+        ("stale", authorization_header(&sign_request(&sk, now_unix_secs() - 3600, "GET", &format!("{ADMIN_ORIGIN}{path}"), None))),
+        ("future", authorization_header(&sign_request(&sk, now_unix_secs() + 3600, "GET", &format!("{ADMIN_ORIGIN}{path}"), None))),
         ("sig", tampered(&sk, |e| e.sig = format!("{:0>128}", "1"))),
         ("id", tampered(&sk, |e| e.id = format!("{:0>64}", "1"))),
         ("content", tampered(&sk, |e| e.content = "x".into())),
@@ -169,7 +170,7 @@ async fn a_body_needs_a_matching_payload_tag() {
     let (app, _) = app(&admin_a());
     let sk = secret(SECRET_A);
     let path = "/admin/api/v1/health";
-    let url = format!("{SITE}{path}");
+    let url = format!("{ADMIN_ORIGIN}{path}");
 
     let no_payload = authorization_header(&sign_request(&sk, now_unix_secs(), "POST", &url, None));
     assert_eq!(call(&app, "POST", path, Some(&no_payload), "{}").await.0, StatusCode::UNAUTHORIZED);
@@ -194,20 +195,21 @@ async fn repeated_failures_lock_the_source_out() {
 }
 
 #[tokio::test]
-async fn the_signed_url_comes_from_the_site_url_or_the_host_headers() {
-    let coord = coord_with(&admin_a(), None, 60);
+async fn the_admin_listener_accepts_the_host_origin_and_the_site_url() {
+    let coord = coord_with(&admin_a(), Some("https://public.example"), 60);
     let app = admin_router(coord).unwrap();
     let sk = secret(SECRET_A);
     let path = "/admin/api/v1/health";
-    let signed = authorization_header(&sign_request(&sk, now_unix_secs(), "GET", &format!("https://ops.example{path}"), None));
+
+    let signed_for_host =
+        authorization_header(&sign_request(&sk, now_unix_secs(), "GET", &format!("http://ops.example:8335{path}"), None));
     let resp = app
         .clone()
         .oneshot(
             Request::builder()
                 .uri(path)
-                .header(header::HOST, "ops.example")
-                .header("x-forwarded-proto", "https")
-                .header(header::AUTHORIZATION, &signed)
+                .header(header::HOST, "ops.example:8335")
+                .header(header::AUTHORIZATION, &signed_for_host)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -215,21 +217,36 @@ async fn the_signed_url_comes_from_the_site_url_or_the_host_headers() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 
-    let coord = coord_with(&admin_a(), Some("https://configured.example/"), 60);
-    let app = admin_router(coord).unwrap();
-    let signed = authorization_header(&sign_request(&sk, now_unix_secs(), "GET", &format!("https://configured.example{path}"), None));
+    let signed_for_site =
+        authorization_header(&sign_request(&sk, now_unix_secs(), "GET", &format!("https://public.example{path}"), None));
     let resp = app
+        .clone()
         .oneshot(
             Request::builder()
                 .uri(path)
-                .header(header::HOST, "internal:8335")
-                .header(header::AUTHORIZATION, &signed)
+                .header(header::HOST, "public.example")
+                .header(header::AUTHORIZATION, &signed_for_site)
                 .body(Body::empty())
                 .unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
+
+    let signed_for_other =
+        authorization_header(&sign_request(&sk, now_unix_secs(), "GET", &format!("http://evil.example{path}"), None));
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri(path)
+                .header(header::HOST, "ops.example:8335")
+                .header(header::AUTHORIZATION, &signed_for_other)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -374,9 +391,10 @@ async fn the_nip98_spec_example_passes_the_cheap_checks_then_fails_its_own_id() 
     );
     let header = authorization_header(&event);
     let ip = "127.0.0.1".parse().unwrap();
-    let ok = auth.authorize(ip, Some(&header), "GET", "https://api.snort.social/api/v1/n5sp/list", b"", 1682327852 + 5);
+    let url = vec!["https://api.snort.social/api/v1/n5sp/list".to_string()];
+    let ok = auth.authorize(ip, Some(&header), "GET", &url, b"", 1682327852 + 5);
     assert_eq!(ok.unwrap_err(), scrupool::admin::auth::AuthError::BadSignature);
-    let stale = auth.authorize(ip, Some(&header), "GET", "https://api.snort.social/api/v1/n5sp/list", b"", 1682327852 + 5000);
+    let stale = auth.authorize(ip, Some(&header), "GET", &url, b"", 1682327852 + 5000);
     assert_eq!(stale.unwrap_err(), scrupool::admin::auth::AuthError::Stale);
 }
 
@@ -412,7 +430,7 @@ async fn admin_token_output_is_accepted_by_the_admin_listener_for_reads_and_writ
     std::fs::write(&nsec, format!("{SECRET_A}\n")).unwrap();
     let file = nsec.to_string_lossy().into_owned();
 
-    let read_url = format!("{SITE}/admin/api/v1/whoami");
+    let read_url = format!("{ADMIN_ORIGIN}/admin/api/v1/whoami");
     let line = scrupool::admin::token::run(&["--nsec-file".into(), file.clone(), "get".into(), read_url]).unwrap();
     let header = line.strip_prefix("Authorization: ").unwrap();
     let (status, body) = call(&app, "GET", "/admin/api/v1/whoami", Some(header), "").await;
@@ -420,7 +438,7 @@ async fn admin_token_output_is_accepted_by_the_admin_listener_for_reads_and_writ
     assert!(body.contains(&admin_a()[0]));
 
     let body = r#"{"confirm":true,"reason":"from the shell"}"#;
-    let write_url = format!("{SITE}/admin/api/v1/payouts/pause");
+    let write_url = format!("{ADMIN_ORIGIN}/admin/api/v1/payouts/pause");
     let line = scrupool::admin::token::run(&["--nsec-file".into(), file, "POST".into(), write_url, body.into()]).unwrap();
     let header = line.strip_prefix("Authorization: ").unwrap();
     let (status, _) = call(&app, "POST", "/admin/api/v1/payouts/pause", Some(header), body).await;

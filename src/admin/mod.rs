@@ -4,7 +4,6 @@ pub mod metrics;
 pub mod read;
 pub mod token;
 
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -13,7 +12,6 @@ use axum::http::{header, StatusCode, Uri};
 use axum::middleware::from_fn_with_state;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::serve::ListenerExt;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
@@ -79,7 +77,12 @@ pub fn admin_router(coord: Arc<PoolCoordinator>) -> Result<Router, String> {
         .route("/admin/api/v1/settings", post(change_settings))
         .layer(from_fn_with_state(auth, require_admin))
         .with_state(state);
-    Ok(api.fallback(get(serve_admin_page).with_state(assets)))
+    let pages = Router::new()
+        .route("/admin", get(serve_admin_page))
+        .route("/admin/", get(serve_admin_page))
+        .route("/admin/{*rest}", get(serve_admin_page))
+        .with_state(assets);
+    Ok(api.merge(pages))
 }
 
 async fn serve_admin_page(State(assets): State<Arc<WebAssets>>, uri: Uri) -> Response {
@@ -110,19 +113,6 @@ async fn serve_admin_page(State(assets): State<Arc<WebAssets>>, uri: Uri) -> Res
         file.to_vec(),
     )
         .into_response()
-}
-
-pub async fn serve_admin(
-    listener: tokio::net::TcpListener,
-    coord: Arc<PoolCoordinator>,
-) -> Result<(), String> {
-    let router = admin_router(coord)?;
-    axum::serve(
-        listener.tap_io(crate::http::prepare_accepted_socket),
-        router.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .await
-    .map_err(|e| e.to_string())
 }
 
 #[derive(Serialize)]
