@@ -178,7 +178,7 @@ Write routes, all `POST` with a JSON body that must contain `"confirm": true`, a
 
 `GET /admin/api/v1/controls` shows the pause flag, the current settings, their bounds and the restrictions. There is no route that edits balances, exports the wallet or spends outside the settlement code.
 
-The operator page is `web/admin`, built by `bun run build` into `web/dist-admin` and served from `--admin-web-dir` under `/admin` on the main listener. It signs each request with a NIP-07 browser extension. With the compose file, set `ADMIN_PUBKEYS` in `.env` and open `https://your-pool/admin` through the same proxy and TLS as the public dashboard; the admin is no longer on a separate port.
+The operator page is `web/admin`, built by `bun run build` into `web/dist-admin` and served from `--admin-web-dir` under `/admin` on the main listener. Sign in with a NIP-07 browser extension if you have one, or paste the operator nsec into the sign-in box; the key stays in that browser tab and is never sent to the pool. With the compose file, set `ADMIN_PUBKEYS` in `.env` and open `https://your-pool/admin` through the same proxy and TLS as the public dashboard; the admin is no longer on a separate port.
 
 Read routes, all `GET`: `/admin/api/v1/whoami`, `health` (node, template, process), `miners`, `shares` (rates, rejects by reason, verify queue and latency), `blocks`, `ledger` (balances owed, payouts, fees), `wallet` (spendable balance and solvency, read from the node), `audit` and `audit.jsonl`.
 
