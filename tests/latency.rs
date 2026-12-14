@@ -669,3 +669,71 @@ fn bench_randomx_modes() {
         println!("| {t} | {l:.0} | {f:.0} | {} |", load_avg());
     }
 }
+
+fn concurrent_hashes_per_sec<F>(threads: usize, window: Duration, hash: F) -> f64
+where
+    F: Fn(usize, u64) + Send + Sync + 'static,
+{
+    let hash = Arc::new(hash);
+    let stop = Arc::new(AtomicBool::new(false));
+    let total = Arc::new(AtomicU64::new(0));
+    let started = Instant::now();
+    let workers: Vec<_> = (0..threads)
+        .map(|t| {
+            let hash = Arc::clone(&hash);
+            let stop = Arc::clone(&stop);
+            let total = Arc::clone(&total);
+            std::thread::spawn(move || {
+                let mut n = 0u64;
+                while !stop.load(Ordering::Acquire) {
+                    hash(t, n);
+                    n += 1;
+                }
+                total.fetch_add(n, Ordering::Relaxed);
+            })
+        })
+        .collect();
+    std::thread::sleep(window);
+    stop.store(true, Ordering::Release);
+    for w in workers {
+        w.join().unwrap();
+    }
+    total.load(Ordering::Relaxed) as f64 / started.elapsed().as_secs_f64()
+}
+
+#[test]
+#[ignore]
+fn bench_verifier_engine_pool_vs_shared_verifier() {
+    let seed = [0x42u8; 32];
+    let window = Duration::from_secs(4);
+    let header_for = |n: u64| {
+        let mut h = sample_header(1);
+        h.nonce = n;
+        h
+    };
+    println!("\n| submitters | engine pool hashes/s | engine pool RSS MB | shared verifier hashes/s | shared verifier RSS MB |\n|---|---|---|---|---|");
+    for threads in [1usize, 4, 16] {
+        let rss0 = rss_mb();
+        let engines: Arc<Vec<std::sync::Mutex<RandomXEngine>>> =
+            Arc::new((0..threads).map(|_| std::sync::Mutex::new(RandomXEngine::new())).collect());
+        for e in engines.iter() {
+            e.lock().unwrap().hash_header(seed, &header_for(0)).unwrap();
+        }
+        let pool_rss = rss_mb() - rss0;
+        let e2 = Arc::clone(&engines);
+        let pool_rate = concurrent_hashes_per_sec(threads, window, move |t, n| {
+            e2[t].lock().unwrap().hash_header(seed, &header_for(n)).unwrap();
+        });
+        drop(engines);
+
+        let rss1 = rss_mb();
+        let shared = Arc::new(scruple::pow::SharedVerifier::new());
+        shared.hash_header(seed, &header_for(0)).unwrap();
+        let s2 = Arc::clone(&shared);
+        let shared_rate = concurrent_hashes_per_sec(threads, window, move |_, n| {
+            s2.hash_header(seed, &header_for(n)).unwrap();
+        });
+        let shared_rss = rss_mb() - rss1;
+        println!("| {threads} | {pool_rate:.0} | {pool_rss:.0} | {shared_rate:.0} | {shared_rss:.0} |");
+    }
+}

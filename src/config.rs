@@ -91,7 +91,7 @@ pub struct PoolConfig {
     #[arg(long, env = "SCRUPLE_POOL_TEMPLATE_POLL_MS", default_value_t = 0)]
     pub template_poll_ms: u64,
 
-    /// Most RandomX verifier engines (each holds its own light cache); 0 sizes it from the CPU count and available memory at start
+    /// Most RandomX verifications running at once, all on one shared light cache per seed; 0 uses the CPU count
     #[arg(long, env = "SCRUPLE_POOL_VERIFY_THREADS", default_value_t = 0)]
     pub verify_threads: usize,
 

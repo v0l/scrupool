@@ -24,7 +24,7 @@ use tokio::sync::watch;
 
 use crate::admin::controls::AdminControls;
 use crate::admin::metrics::PoolMetrics;
-use crate::verify::{mem_available_bytes, verifier_count, VerifierPool};
+use crate::verify::{verifier_count, VerifierPool};
 use crate::config::PoolConfig;
 use crate::ledger::{
     aggregate_rates, aligned_window, downsample_history, history_bucket, miner_block_earnings,
@@ -755,9 +755,8 @@ impl PoolCoordinator {
         let verifier_capacity = verifier_count(
             config.verify_threads,
             std::thread::available_parallelism().map_or(1, |n| n.get()),
-            mem_available_bytes(),
         );
-        eprintln!("[pool] up to {verifier_capacity} RandomX verifier engines");
+        eprintln!("[pool] up to {verifier_capacity} concurrent RandomX verifications on one shared light cache per seed");
         let controls = AdminControls::load(&ledger, &config)
             .map_err(|e| format!("load admin state: {e}"))?;
         Ok(Arc::new(Self {
