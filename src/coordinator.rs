@@ -118,6 +118,48 @@ pub struct PublishedJob {
 }
 
 const DIFFICULTY_HISTORY_LEN: usize = 8;
+const VARDIFF_MIN_SAMPLES: u64 = 12;
+const VARDIFF_MIN_WINDOW_SECS: f64 = 60.0;
+const VARDIFF_DEADBAND_LOW: f64 = 0.67;
+const VARDIFF_DEADBAND_HIGH: f64 = 1.5;
+
+#[derive(Debug, PartialEq)]
+struct VardiffDecision {
+    new_difficulty: Option<u64>,
+    restart_window: bool,
+}
+
+fn vardiff_decision(
+    current: u64,
+    window_shares: u64,
+    elapsed_secs: f64,
+    target_secs: f64,
+    min_diff: u64,
+) -> VardiffDecision {
+    let keep = VardiffDecision { new_difficulty: None, restart_window: false };
+    if window_shares == 0 {
+        return keep;
+    }
+    let avg_secs = elapsed_secs / window_shares as f64;
+    let fast_flood = window_shares >= 4 && elapsed_secs >= 2.0 && avg_secs < target_secs * 0.35;
+    let enough_samples =
+        window_shares >= VARDIFF_MIN_SAMPLES && elapsed_secs >= VARDIFF_MIN_WINDOW_SECS;
+    let starved = elapsed_secs >= target_secs * 4.0 && avg_secs > target_secs;
+    if !(fast_flood || enough_samples || starved) {
+        return keep;
+    }
+    let max_step = if fast_flood { 8.0 } else { 2.0 };
+    let ratio = (target_secs / avg_secs.max(0.05)).clamp(0.5, max_step);
+    let inside_deadband = ratio > VARDIFF_DEADBAND_LOW && ratio < VARDIFF_DEADBAND_HIGH;
+    if inside_deadband && !fast_flood {
+        return VardiffDecision { new_difficulty: None, restart_window: true };
+    }
+    let next = (((current as f64) * ratio).round() as u64).max(min_diff);
+    VardiffDecision {
+        new_difficulty: (next != current).then_some(next),
+        restart_window: true,
+    }
+}
 const RTT_SAMPLES: usize = 4;
 
 #[derive(Debug, Clone)]
@@ -1786,19 +1828,17 @@ impl PoolCoordinator {
                 w.round_best_diff = w.round_best_diff.max(roll_diff);
                 w.window_shares += 1;
                 let elapsed = w.window_started.elapsed().as_secs_f64();
-                let avg_secs = elapsed / (w.window_shares as f64);
-                let fast_flood =
-                    w.window_shares >= 4 && elapsed >= 2.0 && avg_secs < target_secs * 0.35;
-                let normal_retarget = (w.window_shares >= 4 && elapsed >= 12.0)
-                    || (w.window_shares >= 1 && elapsed >= target_secs * 2.0);
-                if fast_flood || normal_retarget {
-                    let max_step = if fast_flood { 8.0 } else { 2.0 };
-                    let ratio = (target_secs / avg_secs.max(0.05)).clamp(0.5, max_step);
-                    let updated = ((w.share_difficulty as f64) * ratio).round() as u64;
-                    let new_diff = updated.max(min_d);
-                    if new_diff != w.share_difficulty {
-                        w.set_share_difficulty(new_diff);
-                    }
+                let decision = vardiff_decision(
+                    w.share_difficulty,
+                    w.window_shares,
+                    elapsed,
+                    target_secs,
+                    min_d,
+                );
+                if let Some(new_diff) = decision.new_difficulty {
+                    w.set_share_difficulty(new_diff);
+                }
+                if decision.restart_window {
                     w.window_shares = 0;
                     w.window_started = Instant::now();
                 }
@@ -2360,6 +2400,40 @@ impl PoolCoordinator {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn vardiff_ignores_normal_share_time_noise() {
+        let target = 20.0;
+        for (shares, secs) in [(12u64, 200.0), (12, 300.0), (15, 300.0), (30, 600.0), (20, 400.0)] {
+            let d = vardiff_decision(1000, shares, secs, target, 4);
+            assert_eq!(d.new_difficulty, None, "{shares} shares in {secs}s");
+        }
+    }
+
+    #[test]
+    fn vardiff_waits_for_enough_shares_before_adjusting() {
+        let d = vardiff_decision(1000, 4, 30.0, 20.0, 4);
+        assert_eq!(d, VardiffDecision { new_difficulty: None, restart_window: false });
+        let d = vardiff_decision(1000, 11, 90.0, 20.0, 4);
+        assert_eq!(d.new_difficulty, None);
+        assert!(!d.restart_window);
+    }
+
+    #[test]
+    fn vardiff_moves_when_rate_is_far_off_target() {
+        let slow = vardiff_decision(1000, 12, 600.0, 20.0, 4);
+        assert_eq!(slow.new_difficulty, Some(500));
+        let fast = vardiff_decision(1000, 12, 120.0, 20.0, 4);
+        assert_eq!(fast.new_difficulty, Some(2000));
+        let flood = vardiff_decision(1000, 8, 8.0, 20.0, 4);
+        assert_eq!(flood.new_difficulty, Some(8000));
+    }
+
+    #[test]
+    fn vardiff_starved_worker_steps_down_and_respects_minimum() {
+        let d = vardiff_decision(6, 1, 100.0, 20.0, 4);
+        assert_eq!(d.new_difficulty, Some(4));
+    }
 
     #[test]
     fn template_poll_rate_is_bounded_and_backs_off_on_errors() {
