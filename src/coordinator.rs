@@ -1510,6 +1510,17 @@ impl PoolCoordinator {
             self.metrics.record_accepted();
         } else {
             self.metrics.record_rejected(outcome.reason.as_deref());
+            let reason = outcome.reason.as_deref().unwrap_or("");
+            if !reason.starts_with("low difficulty share") {
+                let who = self
+                    .worker_state(worker_id)
+                    .map(|w| format!("{}/{}", w.address, w.worker_name))
+                    .unwrap_or_default();
+                eprintln!(
+                    "[pool] share rejected reason=\"{reason}\" worker={who} job_id={job_id} nonce={nonce} share_difficulty={}",
+                    outcome.share_difficulty
+                );
+            }
         }
         if !times.randomx_hash.is_zero() {
             self.metrics
