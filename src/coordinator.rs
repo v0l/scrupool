@@ -1549,7 +1549,7 @@ impl PoolCoordinator {
             .map(|r| format!("{}@{}ms", r.difficulty, r.retired_at.elapsed().as_millis()))
             .collect();
         eprintln!(
-            "[pool] share rejected reason=\"{reason}\" worker={} address={} share_diff={} worker_diff={} previous_diffs=[{}] ms_since_change={} job_age_ms={}",
+            "[pool] share rejected reason=\"{reason}\" worker={} address={} share_diff={} worker_diff={} previous_diffs=[{}] ms_since_change={} job_age_ms={} pool_hash={}",
             worker.worker_name,
             worker.address,
             hash_difficulty_approx(hash),
@@ -1557,6 +1557,7 @@ impl PoolCoordinator {
             previous.join(","),
             changed_ago.as_millis(),
             job_age.as_millis(),
+            hex::encode(&hash[..8]),
         );
         let account = self
             .ledger

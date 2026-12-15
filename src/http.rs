@@ -396,8 +396,15 @@ async fn handle_worker_socket(mut ws: WebSocket, coord: Arc<PoolCoordinator>, ip
                                     }
                                 }
                             }
-                            PoolClientMsg::Submit { req_id, job_id, nonce, hash_hex: _, reported_hps } => {
+                            PoolClientMsg::Submit { req_id, job_id, nonce, hash_hex, reported_hps } => {
                                 let out = coord.handle_submit_share(&worker_id, &job_id, nonce, reported_hps).await;
+                                if !out.accepted && out.reason.as_deref().is_some_and(|r| r.starts_with("low difficulty share")) {
+                                    let claimed = hex::decode(&hash_hex)
+                                        .ok()
+                                        .and_then(|b| <[u8; 32]>::try_from(b).ok())
+                                        .map(|h| scruple::pow::hash_difficulty_approx(&h));
+                                    eprintln!("[pool] low difficulty share job_id={job_id} nonce={nonce} miner_claimed_hash={} miner_claimed_difficulty={claimed:?}", &hash_hex[..hash_hex.len().min(16)]);
+                                }
                                 let out_difficulty = out.share_difficulty;
                                 let ack = PoolServerMsg::ShareAck {
                                     req_id,
