@@ -943,8 +943,8 @@ pub async fn churn_bench(level: &str, window_secs: u64) -> (u64, f64, u64) {
 fn handles_reconnects(handles: &[tokio::task::JoinHandle<u64>]) -> u64 {
     handles
         .iter()
-        .filter_map(|h| h.now_or_never())
-        .flatten()
+        .map(|h| h.poll())
+        .filter_map(|p| p.ok().flatten())
         .sum()
 }
 
