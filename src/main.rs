@@ -106,7 +106,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(level) = config.log_level.as_deref() {
         std::env::set_var(logging::LOG_LEVEL_ENV, level);
     }
-    logging::init_with(config.log_keep_days, config.log_file.clone());
+    logging::init_with(config.log_keep_days, config.log_file.clone(), config.log_free_share);
     let revision = option_env!("SCRUPLE_POOL_REVISION").unwrap_or("dev");
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
@@ -130,6 +130,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         log_file = logging::file_log_path()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "stdout only".to_owned()),
+        log_keep_days = config.log_keep_days.unwrap_or_else(|| {
+            logging::default_keep_days(&config.data_dir, config.log_free_share)
+        }),
+        log_free_share = config.log_free_share,
         "startup"
     );
 

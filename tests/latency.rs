@@ -826,18 +826,28 @@ async fn bench_template_external_node() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
-async fn measure_log_volume() {
+async fn measure_log_volume_debug() {
+    measure_log_volume_for("debug".to_owned()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn measure_log_volume_churn() {
+    churn_bench("info", 600).await;
+}
+
+async fn measure_log_volume_for(level: String) {
     let node = FakeNode::start(HARD_BITS).await;
     let dir = temp_dir("lat_log");
     let log_dir = dir.join("logs");
     std::fs::create_dir_all(&log_dir).unwrap();
     let log_file = log_dir.join("scrupool.log");
     std::env::set_var(logging::LOG_FILE_ENV, &log_file);
-    std::env::set_var(logging::LOG_LEVEL_ENV, "info");
+    std::env::set_var(logging::LOG_LEVEL_ENV, &level);
     logging::init_with(None, Some(log_file.clone()));
 
     let address = devnet_address();
-    let pool = start_pool(pool_config(&node.addr, &dir, &[])).await;
+    let pool = start_pool(pool_config(&node.addr, &dir, &["--template-poll-ms", "1000"])).await;
     let poller = tokio::spawn(Arc::clone(&pool.coord).run_template_poller());
     let (mut miner, _) = FakeMiner::connect(pool.addr, &address, "measure").await;
     let _job = miner.next_job().await;
@@ -857,12 +867,99 @@ async fn measure_log_volume() {
     let bytes = std::fs::metadata(&log_file).map(|m| m.len()).unwrap_or(0);
     let minutes = started.elapsed().as_secs_f64() / 60.0;
     println!(
-        "log volume with one miner connected at info level: {bytes} bytes over {:.1} minutes = {:.0} bytes per minute, {:.0} bytes per day",
-        minutes,
-        bytes as f64 / minutes,
-        bytes as f64 / minutes * 1440.0
+        "log volume with one miner connected at {level} level: {bytes} bytes over {minutes:.1} minutes = {per_minute:.0} bytes per minute, {per_day:.0} bytes per day",
+        per_minute = bytes as f64 / minutes,
+        per_day = bytes as f64 / minutes * 1440.0
     );
     poller.abort();
     pool.server.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+pub async fn churn_bench(level: &str, window_secs: u64) -> (u64, f64, u64) {
+    let node = FakeNode::start(HARD_BITS).await;
+    let dir = temp_dir("lat_churn");
+    let log_dir = dir.join("logs");
+    std::fs::create_dir_all(&log_dir).unwrap();
+    let log_file = log_dir.join("scrupool.log");
+    std::env::set_var(logging::LOG_FILE_ENV, &log_file);
+    std::env::set_var(logging::LOG_LEVEL_ENV, level);
+    logging::init_with(None, Some(log_file.clone()));
+
+    let pool = start_pool(pool_config(&node.addr, &dir, &["--template-poll-ms", "1000"])).await;
+    let poller = tokio::spawn(Arc::clone(&pool.coord).run_template_poller());
+
+    let miners = 50usize;
+    let reconnect = Duration::from_secs(10);
+    let address = devnet_address();
+    let mut handles = Vec::new();
+    for i in 0..miners {
+        let addr = pool.addr;
+        let worker = format!("churn{i}");
+        handles.push(tokio::spawn(async move {
+            let mut reconnects = 0u64;
+            loop {
+                let (mut miner, _) = FakeMiner::connect(addr, &address, &worker).await;
+                let _job = miner.next_job().await;
+                tokio::time::sleep(reconnect).await;
+                drop(miner.ws);
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                reconnects += 1;
+            }
+        }));
+    }
+
+    let started = Instant::now();
+    let window = Duration::from_secs(window_secs);
+    let mut next_report = 60u64;
+    while started.elapsed() < window {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let secs = started.elapsed().as_secs();
+        if secs >= next_report {
+            let bytes = std::fs::metadata(&log_file).map(|m| m.len()).unwrap_or(0);
+            println!("{secs}s in, {bytes} bytes");
+            next_report += 60;
+        }
+    }
+    let bytes = std::fs::metadata(&log_file).map(|m| m.len()).unwrap_or(0);
+    let minutes = started.elapsed().as_secs_f64() / 60.0;
+    let per_minute = bytes as f64 / minutes;
+    let per_day = per_minute * 1440.0;
+    println!(
+        "log volume with {miners} miners reconnecting every {reconnect:?} at {level} level: {bytes} bytes over {minutes:.1} minutes = {per_minute:.0} bytes per minute, {per_day:.0} bytes per day"
+    );
+    for h in handles {
+        h.abort();
+    }
+    poller.abort();
+    pool.server.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+    (bytes, per_day, window_secs)
+}
+
+#[test]
+#[ignore]
+fn churn_log_volume_stays_within_its_observed_spread() {
+    let observed = [
+        LOG_CHURN_BYTES_PER_DAY_RUN_1,
+        LOG_CHURN_BYTES_PER_DAY_RUN_2,
+        LOG_CHURN_BYTES_PER_DAY_RUN_3,
+    ];
+    let low = observed.iter().min().copied().unwrap();
+    let high = observed.iter().max().copied().unwrap();
+    let span = (high as f64 - low as f64).max(high as f64 * 0.1);
+    println!("observed churn bytes per day: {observed:?}, span {span:.0}");
+    for run in 1..=3 {
+        let (_, per_day, _) = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(churn_bench("info", CHURN_SPREAD_WINDOW_SECS));
+        println!("run {run}: {per_day:.0} bytes per day");
+        assert!(
+            per_day <= high as f64 + span && per_day >= (low as f64 - span).max(0.0),
+            "run {run} at {per_day:.0} bytes per day is outside the observed spread {low} to {high}"
+        );
+    }
+}
+

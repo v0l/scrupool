@@ -179,6 +179,14 @@ pub struct PoolConfig {
         help = "How many days of log files to keep; the shown default is computed from the measured log volume and the free space of the data directory"
     )]
     pub log_keep_days: Option<u64>,
+
+    /// Denominator of the free space of the data directory's file system spent on logs; the shown keep days default is that share divided by the measured daily log volume
+    #[arg(
+        long,
+        env = "SCRUPLE_POOL_LOG_FREE_SHARE",
+        default_value_t = crate::logging::DEFAULT_LOG_FREE_SHARE
+    )]
+    pub log_free_share: u64,
 }
 
 impl PoolConfig {
@@ -235,7 +243,7 @@ impl PoolConfig {
     }
 }
 
-pub const KNOWN_CONFIG_KEYS: [&str; 33] = [
+pub const KNOWN_CONFIG_KEYS: [&str; 34] = [
     "network",
     "listen",
     "data_dir",
@@ -269,10 +277,11 @@ pub const KNOWN_CONFIG_KEYS: [&str; 33] = [
     "log_level",
     "log_file",
     "log_keep_days",
+    "log_free_share",
 ];
 
 fn default_of(flag: &str) -> Option<&'static str> {
-    let pairs: [(&str, &str); 27] = [
+    let pairs: [(&str, &str); 28] = [
         ("--network", "mainnet"),
         ("--listen", "0.0.0.0:8334"),
         ("--data-dir", "./pool-data"),
@@ -300,6 +309,7 @@ fn default_of(flag: &str) -> Option<&'static str> {
         ("--missed-keepalives", "6"),
         ("--wallet-passphrase", ""),
         ("--expose-public-miners", "false"),
+        ("--log-free-share", "20"),
     ];
     pairs.iter().find(|(f, _)| *f == flag).map(|(_, v)| *v)
 }
@@ -337,7 +347,7 @@ fn explicit_keys(args: &[String]) -> Vec<String> {
 }
 
 fn env_key_of(flag: &str) -> Option<&'static str> {
-    let pairs: [(&str, &str); 33] = [
+    let pairs: [(&str, &str); 34] = [
         ("--network", "network"),
         ("--listen", "listen"),
         ("--data-dir", "data_dir"),
@@ -371,6 +381,7 @@ fn env_key_of(flag: &str) -> Option<&'static str> {
         ("--log-level", "log_level"),
         ("--log-file", "log_file"),
         ("--log-keep-days", "log_keep_days"),
+        ("--log-free-share", "log_free_share"),
     ];
     pairs.iter().find(|(f, _)| *f == flag).map(|(_, k)| *k)
 }
@@ -384,7 +395,7 @@ fn env_set() -> BTreeSet<String> {
         "--min-share-diff", "--target-share-secs", "--max-conns-per-ip", "--template-poll-ms",
         "--verify-threads", "--payout-interval-secs", "--trusted-proxies", "--payout-cooldown-secs",
         "--keepalive-secs", "--missed-keepalives", "--wallet-passphrase", "--expose-public-miners",
-        "--admin-pubkeys", "--admin-window-secs", "--admin-web-dir", "--log-level", "--log-file", "--log-keep-days",
+        "--admin-pubkeys", "--admin-window-secs", "--admin-web-dir", "--log-level", "--log-file", "--log-keep-days", "--log-free-share",
     ] {
         if let Some(key) = env_key_of(flag) {
             let var = format!("SCRUPLE_POOL_{}", key.to_uppercase());
@@ -569,8 +580,9 @@ pub fn render_effective(config: &PoolConfig) -> Result<String, String> {
         config
             .log_keep_days
             .map(|d| d.to_string())
-            .unwrap_or_else(|| format!("({})", crate::logging::default_keep_days(&config.data_dir))),
+            .unwrap_or_else(|| format!("({})", crate::logging::default_keep_days(&config.data_dir, config.log_free_share))),
     );
+    push("log_free_share", config.log_free_share.to_string());
     if let Some(path) = &config.config {
         let table = load_config_file(path)?;
         for (key, value) in &table {

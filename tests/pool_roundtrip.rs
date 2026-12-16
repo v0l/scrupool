@@ -103,6 +103,7 @@ async fn end_to_end_pool_mining_maturity_and_fee_batch_payout() {
         log_level: None,
         log_file: None,
         log_keep_days: None,
+        log_free_share: 20,
     };
 
     let coord = PoolCoordinator::open(cfg).unwrap();

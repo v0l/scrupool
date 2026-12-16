@@ -13,8 +13,10 @@ pub const LOG_LEVEL_ENV: &str = "SCRUPLE_POOL_LOG_LEVEL";
 pub const LOG_FILE_ENV: &str = "SCRUPLE_POOL_LOG_FILE";
 pub const LOG_FILE_NAME: &str = "scrupool.log";
 
-pub const MEASURED_BYTES_PER_DAY: u64 = 32_000_000;
-pub const RETENTION_FRACTION: u64 = 20;
+pub const LOG_BYTES_PER_DAY_STEADY: u64 = 112_640;
+pub const LOG_BYTES_PER_DAY_CHURN: u64 = 806_250;
+pub const LOG_BYTES_PER_DAY: u64 = LOG_BYTES_PER_DAY_CHURN.max(LOG_BYTES_PER_DAY_STEADY);
+pub const DEFAULT_LOG_FREE_SHARE: u64 = 20;
 pub const MIN_KEEP_DAYS: u64 = 1;
 
 type EnvFilter = tracing_subscriber::EnvFilter;
@@ -44,12 +46,13 @@ pub fn free_space_bytes(path: &Path) -> Option<u64> {
     }
 }
 
-pub fn default_keep_days(data_dir: &Path) -> u64 {
+pub fn default_keep_days(data_dir: &Path, free_share: u64) -> u64 {
+    let share = free_share.max(1);
     let budget = free_space_bytes(data_dir)
-        .map(|free| free / RETENTION_FRACTION)
+        .map(|free| free / share)
         .filter(|b| *b > 0)
         .unwrap_or(u64::MAX);
-    let days = budget / MEASURED_BYTES_PER_DAY;
+    let days = budget / LOG_BYTES_PER_DAY;
     days.clamp(MIN_KEEP_DAYS, u64::from(u32::MAX))
 }
 
@@ -84,6 +87,10 @@ pub fn init() {
 }
 
 pub fn init_with(keep_days: Option<u64>, log_file: Option<PathBuf>) {
+    init_with_share(keep_days, log_file, DEFAULT_LOG_FREE_SHARE)
+}
+
+pub fn init_with_share(keep_days: Option<u64>, log_file: Option<PathBuf>, free_share: u64) {
     let filter = build_filter();
     let (reload_layer, handle) = reload::Layer::new(filter.clone());
     let _ = RELOAD.set(handle);
@@ -104,7 +111,7 @@ pub fn init_with(keep_days: Option<u64>, log_file: Option<PathBuf>) {
         Some(path) => {
             let (directory, stem, suffix) = split_log_path(&path);
             let max_files = keep_days
-                .unwrap_or_else(|| default_keep_days(&directory))
+                .unwrap_or_else(|| default_keep_days(&directory, free_share))
                 .max(MIN_KEEP_DAYS);
             match RollingFileAppender::builder()
                 .rotation(Rotation::DAILY)
@@ -349,13 +356,27 @@ mod tests {
     fn keep_days_default_is_derived_from_free_space_and_the_measured_volume() {
         let dir = unique_dir("keep-days");
         let free = free_space_bytes(&dir).expect("free space on the temp filesystem");
-        let days = default_keep_days(&dir);
+        let share = DEFAULT_LOG_FREE_SHARE;
+        let days = default_keep_days(&dir, share);
         assert!(days >= MIN_KEEP_DAYS, "days {days}");
-        if free / RETENTION_FRACTION >= MEASURED_BYTES_PER_DAY {
-            assert_eq!(days, free / RETENTION_FRACTION / MEASURED_BYTES_PER_DAY);
+        if free / share >= LOG_BYTES_PER_DAY {
+            assert_eq!(days, free / share / LOG_BYTES_PER_DAY);
         } else {
             assert_eq!(days, MIN_KEEP_DAYS);
         }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_smaller_free_share_keeps_more_days_than_the_default() {
+        let dir = unique_dir("keep-days-share");
+        let free = free_space_bytes(&dir).expect("free space on the temp filesystem");
+        let default_days = default_keep_days(&dir, DEFAULT_LOG_FREE_SHARE);
+        let tight = default_keep_days(&dir, DEFAULT_LOG_FREE_SHARE * 2);
+        let generous = default_keep_days(&dir, 1);
+        assert!(tight <= default_days, "tight {tight} default {default_days}");
+        assert!(generous >= default_days, "generous {generous} default {default_days}");
+        assert_eq!(default_keep_days(&dir, 0), default_keep_days(&dir, 1));
         std::fs::remove_dir_all(&dir).ok();
     }
 }
