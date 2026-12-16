@@ -13,12 +13,12 @@ pub const LOG_LEVEL_ENV: &str = "SCRUPLE_POOL_LOG_LEVEL";
 pub const LOG_FILE_ENV: &str = "SCRUPLE_POOL_LOG_FILE";
 pub const LOG_FILE_NAME: &str = "scrupool.log";
 
-pub const LOG_BYTES_PER_DAY_STEADY: u64 = 736;
-pub const LOG_BYTES_PER_DAY_CHURN: u64 = 100_631;
-pub const LOG_BYTES_PER_DAY: u64 = if LOG_BYTES_PER_DAY_CHURN > LOG_BYTES_PER_DAY_STEADY {
+pub const LOG_BYTES_PER_DAY_MAINNET: u64 = 84_537;
+pub const LOG_BYTES_PER_DAY_CHURN: u64 = 100_631_459;
+pub const LOG_BYTES_PER_DAY: u64 = if LOG_BYTES_PER_DAY_CHURN > LOG_BYTES_PER_DAY_MAINNET {
     LOG_BYTES_PER_DAY_CHURN
 } else {
-    LOG_BYTES_PER_DAY_STEADY
+    LOG_BYTES_PER_DAY_MAINNET
 };
 pub const DEFAULT_LOG_FREE_SHARE: u64 = 20;
 pub const MIN_KEEP_DAYS: u64 = 1;
@@ -51,13 +51,19 @@ pub fn free_space_bytes(path: &Path) -> Option<u64> {
 }
 
 pub fn default_keep_days(data_dir: &Path, free_share: u64) -> u64 {
+    match free_space_bytes(data_dir) {
+        Some(free) => keep_days_from_free(free, free_share),
+        None => u64::from(u32::MAX),
+    }
+}
+
+pub fn keep_days_from_free(free: u64, free_share: u64) -> u64 {
     let share = free_share.max(1);
-    let budget = free_space_bytes(data_dir)
-        .map(|free| free / share)
-        .filter(|b| *b > 0)
-        .unwrap_or(u64::MAX);
-    let days = budget / LOG_BYTES_PER_DAY;
-    days.clamp(MIN_KEEP_DAYS, u64::from(u32::MAX))
+    let budget = free / share;
+    if budget == 0 {
+        return MIN_KEEP_DAYS;
+    }
+    (budget / LOG_BYTES_PER_DAY).clamp(MIN_KEEP_DAYS, u64::from(u32::MAX))
 }
 
 pub fn build_filter() -> EnvFilter {
@@ -380,19 +386,9 @@ mod tests {
     }
 
     #[test]
-    fn the_default_keep_days_follow_the_measured_volume_and_the_free_share() {
-        assert_eq!(LOG_BYTES_PER_DAY, LOG_BYTES_PER_DAY_CHURN);
-        let free = 100u64 * 1_000_000_000;
-        let share = DEFAULT_LOG_FREE_SHARE;
-        let budget = free / share;
-        let expected = (budget / LOG_BYTES_PER_DAY).clamp(MIN_KEEP_DAYS, u64::from(u32::MAX));
-        assert_eq!(expected, free / share / LOG_BYTES_PER_DAY);
-        let tight_share = share * 2;
-        assert_eq!(free / tight_share / LOG_BYTES_PER_DAY, expected / 2);
-        let small_free = 1_000_000u64;
-        assert_eq!(
-            (small_free / share / LOG_BYTES_PER_DAY).clamp(MIN_KEEP_DAYS, u64::from(u32::MAX)),
-            MIN_KEEP_DAYS
-        );
+    fn the_keep_days_default_is_hand_computed_from_the_measured_volume() {
+        assert_eq!(keep_days_from_free(100_000_000_000, 20), 49);
+        assert_eq!(keep_days_from_free(1_000_000_000, 20), 1);
+        assert_eq!(keep_days_from_free(100_000_000_000, 40), 24);
     }
 }
