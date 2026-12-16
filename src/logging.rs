@@ -14,7 +14,7 @@ pub const LOG_FILE_ENV: &str = "SCRUPLE_POOL_LOG_FILE";
 pub const LOG_FILE_NAME: &str = "scrupool.log";
 
 pub const LOG_BYTES_PER_DAY_STEADY: u64 = 112_640;
-pub const LOG_BYTES_PER_DAY_CHURN: u64 = 806_250;
+pub const LOG_BYTES_PER_DAY_CHURN: u64 = 1_728_740;
 pub const LOG_BYTES_PER_DAY: u64 = if LOG_BYTES_PER_DAY_CHURN > LOG_BYTES_PER_DAY_STEADY {
     LOG_BYTES_PER_DAY_CHURN
 } else {

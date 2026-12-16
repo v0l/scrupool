@@ -933,11 +933,11 @@ pub async fn churn_bench(level: &str, window_secs: u64) -> (u64, f64, u64) {
     }
     let bytes = std::fs::metadata(&log_file).map(|m| m.len()).unwrap_or(0);
     let minutes = started.elapsed().as_secs_f64() / 60.0;
-    let stdout_bytes = journalctl_unit_bytes("ib-sp2776-bench");
-    let per_minute = bytes as f64 / minutes;
+    let stdout_bytes = journalctl_unit_bytes("ib-sp2776-bench2");
+    let per_minute = (bytes + stdout_bytes) as f64 / minutes;
     let per_day = per_minute * 1440.0;
     println!(
-        "log volume with {miners} miners reconnecting every {reconnect:?} at {level} level: {bytes} bytes over {minutes:.1} minutes = {per_minute:.0} bytes per minute, {per_day:.0} bytes per day, stdout {stdout_bytes} bytes over the same window"
+        "log volume with {miners} miners reconnecting every {reconnect:?} at {level} level: {bytes} file and {stdout_bytes} stdout bytes over {minutes:.1} minutes = {per_minute:.0} bytes per minute, {per_day:.0} bytes per day"
     );
     for h in handles {
         h.abort();
