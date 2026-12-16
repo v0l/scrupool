@@ -99,6 +99,9 @@ async fn end_to_end_pool_mining_maturity_and_fee_batch_payout() {
         admin_pubkeys: Vec::new(),
         admin_web_dir: "web/dist-admin".into(),
         admin_window_secs: 60,
+        config: None,
+        log_level: None,
+        log_file: None,
     };
 
     let coord = PoolCoordinator::open(cfg).unwrap();

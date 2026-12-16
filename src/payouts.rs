@@ -10,6 +10,7 @@ use scruple::wallet::TxBuildPreview;
 
 use crate::coordinator::{now_unix_secs, PoolCoordinator};
 use crate::ledger::{BlockStatus, PendingPayout};
+use crate::redact::mask_address;
 
 pub const MAX_RECIPIENTS_PER_TX: usize = 64;
 pub const MAX_FEE_SHARE_DIVISOR: u64 = 20;
@@ -153,16 +154,13 @@ pub async fn reconcile_pending_payouts(coord: &Arc<PoolCoordinator>) -> Result<(
                 .complete_payout(&p.txid_hex, now_unix_secs())
                 .map_err(|e| e.to_string())?;
             mark_in_flight(coord, &p.spent_outpoints);
-            eprintln!("[payouts] reconciled payout {} as sent", p.txid_hex);
+            tracing::info!(txid = %p.txid_hex, "reconciled payout as sent");
         } else {
             coord
                 .ledger
                 .abort_payout(&p.txid_hex)
                 .map_err(|e| e.to_string())?;
-            eprintln!(
-                "[payouts] payout {} was never accepted, balances restored",
-                p.txid_hex
-            );
+            tracing::info!(txid = %p.txid_hex, "payout was never accepted, balances restored");
         }
     }
     Ok(())
@@ -221,6 +219,7 @@ pub async fn active_chain_hash(
 /// Settle matured blocks (confirming on-chain hash vs orphan) and broadcast multi-output payouts
 /// to miners exceeding `min_payout_grains`.
 pub async fn run_settlement_cycle(coord: &Arc<PoolCoordinator>) -> Result<(), String> {
+    let started = std::time::Instant::now();
     let _gate = coord.controls.settlement_gate.lock().await;
     reconcile_pending_payouts(coord).await?;
 
@@ -267,17 +266,19 @@ pub async fn run_settlement_cycle(coord: &Arc<PoolCoordinator>) -> Result<(), St
                         fee_addr.as_deref(),
                     )
                     .map_err(|e| e.to_string())?;
-                eprintln!(
-                    "[payouts] block #{} matured & settled (fee_bps={}, fee_addr={})",
-                    blk.height,
-                    blk.fee_bps.unwrap_or(coord.controls.fee_bps()),
-                    fee_addr.as_deref().unwrap_or("none")
+                tracing::info!(
+                    height = blk.height,
+                    fee_bps = blk.fee_bps.unwrap_or(coord.controls.fee_bps()),
+                    fee_addr = fee_addr.as_deref().map(mask_address).unwrap_or_else(|| "none".to_owned()),
+                    "block matured and settled"
                 );
             }
             (BlockStatus::Immature, false) => {
-                eprintln!(
-                    "[payouts] block #{} orphaned ({} != {on_chain})",
-                    blk.height, blk.hash_hex
+                tracing::warn!(
+                    height = blk.height,
+                    ledger_hash = %blk.hash_hex,
+                    node_hash = %on_chain,
+                    "block orphaned"
                 );
                 coord
                     .ledger
@@ -289,9 +290,12 @@ pub async fn run_settlement_cycle(coord: &Arc<PoolCoordinator>) -> Result<(), St
                     .ledger
                     .revoke_settled_block(blk.height, &blk.hash_hex, fee_addr.as_deref())
                     .map_err(|e| e.to_string())?;
-                eprintln!(
-                    "[payouts] confirmed block #{} left the active chain ({} != {on_chain}), unrecovered {unrecovered} grains",
-                    blk.height, blk.hash_hex
+                tracing::warn!(
+                    height = blk.height,
+                    ledger_hash = %blk.hash_hex,
+                    node_hash = %on_chain,
+                    unrecovered_grains = unrecovered,
+                    "confirmed block left the active chain"
                 );
             }
             _ => {}
@@ -471,12 +475,13 @@ pub async fn run_settlement_cycle(coord: &Arc<PoolCoordinator>) -> Result<(), St
         .complete_payout(&txid_hex, now_unix_secs())
         .map_err(|e| e.to_string())?;
 
-    eprintln!(
-        "[payouts] broadcast batch payout txid={} recipients={} fee={} gr charged={} gr",
-        txid_hex,
-        pending.debits_and_payouts.len(),
-        pending.fee_paid_grains,
-        pending.fee_charged_grains
+    tracing::info!(
+        txid = %txid_hex,
+        recipients = pending.debits_and_payouts.len(),
+        fee_grains = pending.fee_paid_grains,
+        fee_charged_grains = pending.fee_charged_grains,
+        elapsed_ms = started.elapsed().as_millis(),
+        "broadcast batch payout"
     );
     Ok(())
 }

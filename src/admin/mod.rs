@@ -53,9 +53,9 @@ pub fn admin_router(coord: Arc<PoolCoordinator>) -> Result<Router, String> {
     };
     let assets = Arc::new(WebAssets::new(state.coord.config.admin_web_dir.clone()));
     if !assets.is_built() {
-        eprintln!(
-            "[pool] admin dashboard not built: no index.html in {}, serving the admin API only",
-            assets.root().display()
+        tracing::warn!(
+            path = %assets.root().display(),
+            "admin dashboard not built: no index.html, serving the admin API only"
         );
     }
     let api = Router::new()

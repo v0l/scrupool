@@ -99,9 +99,9 @@ impl WebState {
     pub fn new(site: SiteInfo, web_dir: PathBuf) -> Self {
         let assets = Arc::new(WebAssets::new(web_dir));
         if !assets.is_built() {
-            eprintln!(
-                "[pool] dashboard not built: no index.html in {}, serving the API only (run bun run build in web/ or set --web-dir)",
-                assets.root().display()
+            tracing::warn!(
+                path = %assets.root().display(),
+                "dashboard not built: no index.html, serving the API only (run bun run build in web/ or set --web-dir)"
             );
         }
         Self { site, assets }

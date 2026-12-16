@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -11,6 +12,9 @@ use scruple::params::Network;
     about = "Headless pure-Rust PPLNS mining pool coordinator for Scruple (XSL / ℈)"
 )]
 pub struct PoolConfig {
+    /// TOML file with any of the settings below; flags and environment variables win over it
+    #[arg(long, global = true, env = "SCRUPLE_POOL_CONFIG")]
+    pub config: Option<PathBuf>,
     /// Network preset (`mainnet`, `testnet`, or `devnet`)
     #[arg(long, env = "SCRUPLE_POOL_NETWORK", default_value = "mainnet")]
     pub network: Network,
@@ -150,6 +154,14 @@ pub struct PoolConfig {
     /// Seconds an admin request signature stays valid either side of now (at most 60, the NIP-98 suggestion)
     #[arg(long, env = "SCRUPLE_POOL_ADMIN_WINDOW_SECS", default_value_t = 60)]
     pub admin_window_secs: u64,
+
+    /// Log level (`error`, `warn`, `info`, `debug`, `trace`), or a filter like `scrupool=debug`; wins over `SCRUPLE_POOL_LOG_LEVEL`
+    #[arg(long, env = "SCRUPLE_POOL_LOG_LEVEL")]
+    pub log_level: Option<String>,
+
+    /// Path of the rotating log file; default is `<data-dir>/scrupool.log`. Empty or unset means stdout only
+    #[arg(long, env = "SCRUPLE_POOL_LOG_FILE")]
+    pub log_file: Option<PathBuf>,
 }
 
 impl PoolConfig {
@@ -206,6 +218,354 @@ impl PoolConfig {
     }
 }
 
+pub const KNOWN_CONFIG_KEYS: [&str; 32] = [
+    "network",
+    "listen",
+    "data_dir",
+    "node_rpc",
+    "rpc_cookie",
+    "pool_name",
+    "site_url",
+    "web_dir",
+    "fee_bps",
+    "fee_address",
+    "fee_address_file",
+    "min_payout_grains",
+    "pplns_shares",
+    "pplns_window_factor",
+    "initial_share_diff",
+    "min_share_diff",
+    "target_share_secs",
+    "max_conns_per_ip",
+    "template_poll_ms",
+    "verify_threads",
+    "payout_interval_secs",
+    "trusted_proxies",
+    "payout_cooldown_secs",
+    "keepalive_secs",
+    "missed_keepalives",
+    "wallet_passphrase",
+    "expose_public_miners",
+    "admin_pubkeys",
+    "admin_web_dir",
+    "admin_window_secs",
+    "log_level",
+    "log_file",
+];
+
+fn default_of(flag: &str) -> Option<&'static str> {
+    let pairs: [(&str, &str); 27] = [
+        ("--network", "mainnet"),
+        ("--listen", "0.0.0.0:8334"),
+        ("--data-dir", "./pool-data"),
+        ("--node-rpc", "127.0.0.1:18332"),
+        ("--rpc-cookie", ""),
+        ("--pool-name", "Scruple Pool"),
+        ("--site-url", ""),
+        ("--web-dir", "web/dist"),
+        ("--fee-bps", "0"),
+        ("--fee-address", ""),
+        ("--fee-address-file", ""),
+        ("--min-payout-grains", "10000000"),
+        ("--pplns-shares", "200000"),
+        ("--pplns-window-factor", "2"),
+        ("--initial-share-diff", "8192"),
+        ("--min-share-diff", "4"),
+        ("--target-share-secs", "20"),
+        ("--max-conns-per-ip", "32"),
+        ("--template-poll-ms", "0"),
+        ("--verify-threads", "0"),
+        ("--payout-interval-secs", "15"),
+        ("--trusted-proxies", ""),
+        ("--payout-cooldown-secs", "1800"),
+        ("--keepalive-secs", "15"),
+        ("--missed-keepalives", "6"),
+        ("--wallet-passphrase", ""),
+        ("--expose-public-miners", "false"),
+    ];
+    pairs.iter().find(|(f, _)| *f == flag).map(|(_, v)| *v)
+}
+
+fn explicit_keys(args: &[String]) -> Vec<String> {
+    let mut keys = Vec::new();
+    let mut i = 1;
+    while i < args.len() {
+        let arg = &args[i];
+        if let Some((flag, value)) = arg.split_once('=') {
+            if flag.starts_with("--") && default_of(flag) != Some(value) {
+                keys.push(format!("{flag}={value}"));
+            }
+        } else if arg.starts_with("--") {
+            let flag = arg.to_owned();
+            let next = args.get(i + 1);
+            let takes_value = !matches!(
+                flag.as_str(),
+                "--expose-public-miners" | "--help" | "--version"
+            );
+            if takes_value {
+                if let Some(v) = next {
+                    if default_of(&flag) != Some(v.as_str()) {
+                        keys.push(format!("{flag}={v}"));
+                    }
+                }
+                i += 1;
+            } else {
+                keys.push(flag);
+            }
+        }
+        i += 1;
+    }
+    keys
+}
+
+fn env_key_of(flag: &str) -> Option<&'static str> {
+    let pairs: [(&str, &str); 32] = [
+        ("--network", "network"),
+        ("--listen", "listen"),
+        ("--data-dir", "data_dir"),
+        ("--node-rpc", "node_rpc"),
+        ("--rpc-cookie", "rpc_cookie"),
+        ("--pool-name", "pool_name"),
+        ("--site-url", "site_url"),
+        ("--web-dir", "web_dir"),
+        ("--fee-bps", "fee_bps"),
+        ("--fee-address", "fee_address"),
+        ("--fee-address-file", "fee_address_file"),
+        ("--min-payout-grains", "min_payout_grains"),
+        ("--pplns-shares", "pplns_shares"),
+        ("--pplns-window-factor", "pplns_window_factor"),
+        ("--initial-share-diff", "initial_share_diff"),
+        ("--min-share-diff", "min_share_diff"),
+        ("--target-share-secs", "target_share_secs"),
+        ("--max-conns-per-ip", "max_conns_per_ip"),
+        ("--template-poll-ms", "template_poll_ms"),
+        ("--verify-threads", "verify_threads"),
+        ("--payout-interval-secs", "payout_interval_secs"),
+        ("--trusted-proxies", "trusted_proxies"),
+        ("--payout-cooldown-secs", "payout_cooldown_secs"),
+        ("--keepalive-secs", "keepalive_secs"),
+        ("--missed-keepalives", "missed_keepalives"),
+        ("--wallet-passphrase", "wallet_passphrase"),
+        ("--expose-public-miners", "expose_public_miners"),
+        ("--admin-pubkeys", "admin_pubkeys"),
+        ("--admin-window-secs", "admin_window_secs"),
+        ("--admin-web-dir", "admin_web_dir"),
+        ("--log-level", "log_level"),
+        ("--log-file", "log_file"),
+    ];
+    pairs.iter().find(|(f, _)| *f == flag).map(|(_, k)| *k)
+}
+
+fn env_set() -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for flag in [
+        "--network", "--listen", "--data-dir", "--node-rpc", "--rpc-cookie", "--pool-name",
+        "--site-url", "--web-dir", "--fee-bps", "--fee-address", "--fee-address-file",
+        "--min-payout-grains", "--pplns-shares", "--pplns-window-factor", "--initial-share-diff",
+        "--min-share-diff", "--target-share-secs", "--max-conns-per-ip", "--template-poll-ms",
+        "--verify-threads", "--payout-interval-secs", "--trusted-proxies", "--payout-cooldown-secs",
+        "--keepalive-secs", "--missed-keepalives", "--wallet-passphrase", "--expose-public-miners",
+        "--admin-pubkeys", "--admin-window-secs", "--admin-web-dir", "--log-level", "--log-file",
+    ] {
+        if let Some(key) = env_key_of(flag) {
+            let var = format!("SCRUPLE_POOL_{}", key.to_uppercase());
+            if std::env::var_os(&var).is_some_and(|v| !v.is_empty()) {
+                out.insert(key.to_owned());
+            }
+        }
+    }
+    out
+}
+
+pub fn load_config_file(path: &std::path::Path) -> Result<toml::Table, String> {
+    let raw = std::fs::read_to_string(path)
+        .map_err(|e| format!("read config file {}: {e}", path.display()))?;
+    let table: toml::Table = toml::from_str(&raw)
+        .map_err(|e| format!("config file {}: {e}", path.display()))?;
+    for key in table.keys() {
+        if !KNOWN_CONFIG_KEYS.contains(&key.as_str()) {
+            return Err(format!("config file {}: unknown setting `{key}`", path.display()));
+        }
+    }
+    Ok(table)
+}
+
+fn toml_string(value: &toml::Value) -> Option<String> {
+    match value {
+        toml::Value::String(s) => Some(s.clone()),
+        toml::Value::Integer(n) => Some(n.to_string()),
+        toml::Value::Float(n) => Some(n.to_string()),
+        toml::Value::Boolean(b) => Some(b.to_string()),
+        toml::Value::Array(items) => {
+            let parts: Option<Vec<String>> = items.iter().map(toml_string).collect();
+            parts.map(|v| v.join(","))
+        }
+        _ => None,
+    }
+}
+
+pub fn effective(args: &[String]) -> Result<PoolConfig, String> {
+    let keys: Vec<String> = explicit_keys(args)
+        .into_iter()
+        .filter(|k| k != "--config")
+        .collect();
+    let envs = env_set();
+    let config_path = config_path_arg(args);
+    let file_values: Vec<String> = match &config_path {
+        Some(path) => {
+            let table = load_config_file(path)?;
+            let overridden: Vec<String> = keys
+                .iter()
+                .filter_map(|k| k.split_once('=').map(|(f, _)| f.trim_start_matches("--").replace('-', "_")))
+                .collect();
+            table
+                .iter()
+                .filter(|(k, _)| {
+                    !overridden.contains(k) && !envs.contains(k.as_str())
+                })
+                .filter_map(|(k, v)| {
+                    toml_string(v).map(|s| format!("--{}={s}", k.replace('_', "-")))
+                })
+                .collect()
+        }
+        None => Vec::new(),
+    };
+    let mut cli = vec!["scrupool".to_owned()];
+    for key in &file_values {
+        cli.push(key.clone());
+    }
+    cli.extend(keys.iter().cloned());
+    let mut config = PoolConfig::try_parse_from(cli)
+        .map_err(|e| format!("settings from the config file are not valid: {e}"))?;
+    config.config = config_path;
+    Ok(config)
+}
+
+pub fn config_path_arg(args: &[String]) -> Option<PathBuf> {
+    let mut value = std::env::var_os("SCRUPLE_POOL_CONFIG").map(PathBuf::from);
+    let mut i = 1;
+    while i < args.len() {
+        if let Some(v) = args[i].strip_prefix("--config=") {
+            value = Some(PathBuf::from(v));
+            break;
+        } else if args[i] == "--config" {
+            value = args.get(i + 1).map(PathBuf::from);
+            break;
+        }
+        i += 1;
+    }
+    value
+}
+
+pub fn render_effective(config: &PoolConfig) -> Result<String, String> {
+    let mut out = String::new();
+    let mut push = |key: &str, value: String| {
+        out.push_str(&format!("{key} = {value}\n"));
+    };
+    push("network", format!("{:?}", config.network));
+    push("listen", config.listen.clone());
+    push("data_dir", config.data_dir.display().to_string());
+    push("node_rpc", config.node_rpc.clone());
+    push(
+        "rpc_cookie",
+        match &config.rpc_cookie {
+            Some(p) => p.display().to_string(),
+            None => "(none)".to_owned(),
+        },
+    );
+    push("pool_name", config.pool_name.clone());
+    push(
+        "site_url",
+        config.site_url.clone().unwrap_or_else(|| "(none)".to_owned()),
+    );
+    push("web_dir", config.web_dir.display().to_string());
+    push("fee_bps", config.fee_bps.to_string());
+    push(
+        "fee_address",
+        config
+            .fee_address
+            .as_deref()
+            .map(crate::redact::mask_address)
+            .unwrap_or_else(|| "(none)".to_owned()),
+    );
+    push(
+        "fee_address_file",
+        config
+            .fee_address_file
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "(none)".to_owned()),
+    );
+    push("min_payout_grains", config.min_payout_grains.to_string());
+    push("pplns_shares", config.pplns_shares.to_string());
+    push("pplns_window_factor", config.pplns_window_factor.to_string());
+    push("initial_share_diff", config.initial_share_diff.to_string());
+    push("min_share_diff", config.min_share_diff.to_string());
+    push("target_share_secs", config.target_share_secs.to_string());
+    push("max_conns_per_ip", config.max_conns_per_ip.to_string());
+    push("template_poll_ms", config.template_poll_ms.to_string());
+    push("verify_threads", config.verify_threads.to_string());
+    push("payout_interval_secs", config.payout_interval_secs.to_string());
+    push("trusted_proxies", config.trusted_proxies.join(","));
+    push("payout_cooldown_secs", config.payout_cooldown_secs.to_string());
+    push("keepalive_secs", config.keepalive_secs.to_string());
+    push("missed_keepalives", config.missed_keepalives.to_string());
+    push(
+        "wallet_passphrase",
+        crate::redact::mask_secret(config.wallet_passphrase.as_deref().unwrap_or("")),
+    );
+    push("expose_public_miners", config.expose_public_miners.to_string());
+    push(
+        "admin_pubkeys",
+        if config.admin_pubkeys.is_empty() {
+            "(none)".to_owned()
+        } else {
+            format!("({} keys)", config.admin_pubkeys.len())
+        },
+    );
+    push("admin_web_dir", config.admin_web_dir.display().to_string());
+    push("admin_window_secs", config.admin_window_secs.to_string());
+    push(
+        "config_file",
+        config
+            .config
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "(none)".to_owned()),
+    );
+    push(
+        "log_level",
+        config.log_level.clone().unwrap_or_else(|| "info".to_owned()),
+    );
+    push(
+        "log_file",
+        config
+            .log_file
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "(default: data_dir/scrupool.log)".to_owned()),
+    );
+    if let Some(path) = &config.config {
+        let table = load_config_file(path)?;
+        for (key, value) in &table {
+            let shown = if key == "wallet_passphrase" {
+                "(redacted)".to_owned()
+            } else {
+                value.to_string()
+            };
+            out.push_str(&format!("# file {key} = {shown}\n"));
+        }
+    }
+    Ok(out)
+}
+
+pub fn redacted_value(key: &str, value: &str) -> String {
+    if matches!(key, "wallet_passphrase") {
+        return "(redacted)".to_owned();
+    }
+    value.to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -239,5 +599,97 @@ mod tests {
         assert!(c.validate().is_ok());
         assert_eq!(c.keepalive_interval(), Duration::from_secs(300));
         assert_eq!(c.worker_idle_floor(), Duration::from_secs(300));
+    }
+
+    fn write_config(dir: &std::path::Path, body: &str) -> PathBuf {
+        let path = dir.join("pool.toml");
+        std::fs::write(&path, body).unwrap();
+        path
+    }
+
+    #[test]
+    fn unknown_keys_are_an_error_naming_the_key() {
+        let dir = std::env::temp_dir().join(format!(
+            "scrupool-config-unknown-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = write_config(&dir, "pool_nmae = \"typo\"\n");
+        let err = load_config_file(&path).unwrap_err();
+        assert!(err.contains("pool_nmae"), "{err}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn effective_merges_file_flag_and_environment() {
+        let dir = std::env::temp_dir().join(format!(
+            "scrupool-config-merge-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = write_config(
+            &dir,
+            "pool_name = \"from file\"\nlisten = \"0.0.0.0:9999\"\n",
+        );
+        let args: Vec<String> = vec![
+            "scrupool".into(),
+            format!("--config={}", path.display()),
+            "--pool-name".into(),
+            "from flag".into(),
+        ];
+        std::env::set_var("SCRUPLE_POOL_LISTEN", "127.0.0.1:7777");
+        let config = effective(&args).unwrap();
+        std::env::remove_var("SCRUPLE_POOL_LISTEN");
+        assert_eq!(config.pool_name, "from flag");
+        assert_eq!(config.listen, "127.0.0.1:7777");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn render_masks_the_fee_address_and_the_passphrase() {
+        let config = PoolConfig::parse_from([
+            "scrupool",
+            "--fee-address",
+            "xsl1q9l5v8x2f4k6d0s7n3j2h5g1c0b9a8z7y6x5w4v3u2t1s0r9q8p7o6n5m4l3k2j1h0g",
+            "--wallet-passphrase",
+            "hunter2",
+        ])
+        .normalized();
+        let rendered = render_effective(&config).unwrap();
+        assert!(
+            !rendered.contains("xsl1q9l5v8x2f4k6d0s7n3j2h5g1c0b9a8z7y6x5w4v3u2t1s0r9q8p7o6n5m4l3k2j1h0g"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("xsl1q9"));
+        assert!(!rendered.contains("hunter2"), "{rendered}");
+        assert!(rendered.contains("wallet_passphrase = (redacted)"), "{rendered}");
+    }
+
+    #[test]
+    fn render_masks_a_passphrase_read_from_the_config_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "scrupool-config-render-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = write_config(&dir, "wallet_passphrase = \"filesecret\"\n");
+        let config = effective(&[
+            "scrupool".into(),
+            "--config".into(),
+            path.display().to_string(),
+        ])
+        .unwrap();
+        let rendered = render_effective(&config).unwrap();
+        assert!(!rendered.contains("filesecret"), "{rendered}");
+        assert!(rendered.contains("# file wallet_passphrase = (redacted)"), "{rendered}");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

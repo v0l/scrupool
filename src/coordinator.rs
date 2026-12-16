@@ -24,8 +24,9 @@ use tokio::sync::watch;
 
 use crate::admin::controls::AdminControls;
 use crate::admin::metrics::PoolMetrics;
-use crate::verify::{verifier_count, VerifierPool};
 use crate::config::PoolConfig;
+use crate::redact::mask_address;
+use crate::verify::{verifier_count, VerifierPool};
 use crate::ledger::{
     aggregate_rates, aligned_window, downsample_history, history_bucket, miner_block_earnings,
     miner_payout_entries, series_start, sum_buckets, BlockStatus, HistorySample, MinerAccount,
@@ -835,7 +836,7 @@ impl PoolCoordinator {
             .migrate_legacy_addresses(config.network)
             .map_err(|e| format!("migrate legacy addresses: {e}"))?;
         if migrated > 0 {
-            eprintln!("[pool] canonicalized {migrated} legacy ledger record(s) to Bech32m");
+            tracing::info!(count = migrated, "canonicalized legacy ledger record(s) to Bech32m");
         }
         let wallet_path = config.data_dir.join("pool-wallet.json");
         let mnem_path = config.data_dir.join("pool-wallet.mnemonic");
@@ -864,7 +865,7 @@ impl PoolCoordinator {
             config.verify_threads,
             std::thread::available_parallelism().map_or(1, |n| n.get()),
         );
-        eprintln!("[pool] up to {verifier_capacity} concurrent RandomX verifications on one shared light cache per seed");
+        tracing::info!(verifiers = verifier_capacity, "concurrent RandomX verifications on one shared light cache per seed");
         let controls = AdminControls::load(&ledger, &config)
             .map_err(|e| format!("load admin state: {e}"))?;
         Ok(Arc::new(Self {
@@ -1193,7 +1194,7 @@ impl PoolCoordinator {
                 if e.contains("unauthorized") || e.contains("missing --rpc-cookie") {
                     let _ = self.reload_cookie_fresh();
                 }
-                eprintln!("[scrupool] template poll: {e}");
+                tracing::warn!(%e, "template poll failed");
             }
             if pace == Pace::Paced || failures_in_a_row > 0 {
                 tokio::time::sleep(template_poll_wait(configured, took, failures_in_a_row)).await;
@@ -1221,7 +1222,7 @@ impl PoolCoordinator {
                         state.long_poll = LongPoll::Unsupported;
                         if !state.logged_unsupported {
                             state.logged_unsupported = true;
-                            eprintln!("[scrupool] node has no wait_tip ({e}), falling back to timed info polling");
+                            tracing::warn!(%e, "node has no wait_tip, falling back to timed info polling");
                         }
                         self.info_step(state).await
                     }
@@ -1319,7 +1320,7 @@ impl PoolCoordinator {
 
         if let Some(sample) = due_sample {
             if let Err(e) = self.ledger.record_history_sample(sample) {
-                eprintln!("[pool] failed to persist hashrate history: {e}");
+                tracing::error!(%e, "failed to persist hashrate history");
             }
         }
 
@@ -1404,7 +1405,10 @@ impl PoolCoordinator {
     }
 
     async fn publish_new_template(&self, force: bool) -> Result<(), String> {
+        let started = Instant::now();
         let pay_addr = self.current_mining_address();
+        let tpl_span = tracing::info_span!("publish_template", force = force);
+        let _entered = tpl_span.enter();
         let tpl = self
             .node_rpc_call(
                 "get_block_template",
@@ -1429,6 +1433,7 @@ impl PoolCoordinator {
         let block = Block::from_bytes(&blk_bytes).map_err(|e| format!("bad block: {e}"))?;
         let seq = self.next_job_seq.fetch_add(1, Ordering::Relaxed);
         let job_id = format!("j{height}-{seq}");
+        let logged_job_id = job_id.clone();
 
         let new_job = BlockTemplateJob {
             job_id,
@@ -1478,6 +1483,13 @@ impl PoolCoordinator {
             });
         }
 
+        tracing::debug!(
+            height = height,
+            job_id = %logged_job_id,
+            elapsed_ms = started.elapsed().as_millis(),
+            "block template published"
+        );
+
         Ok(())
     }
 
@@ -1506,19 +1518,30 @@ impl PoolCoordinator {
             .submit_share_stages(worker_id, job_id, nonce, reported_hps, started, times)
             .await;
         times.total = started.elapsed();
+        tracing::debug!(
+            job_id = %job_id,
+            nonce = nonce,
+            accepted = outcome.accepted,
+            elapsed_ms = times.total.as_millis(),
+            verify_permit_wait_ms = times.verify_permit_wait.as_millis(),
+            randomx_hash_ms = times.randomx_hash.as_millis(),
+            ledger_commit_ms = times.ledger_commit.as_millis(),
+            "share verified"
+        );
         if outcome.accepted {
             self.metrics.record_accepted();
         } else {
             self.metrics.record_rejected(outcome.reason.as_deref());
             let reason = outcome.reason.as_deref().unwrap_or("");
             if !reason.starts_with("low difficulty share") {
-                let who = self
-                    .worker_state(worker_id)
-                    .map(|w| format!("{}/{}", w.address, w.worker_name))
-                    .unwrap_or_default();
-                eprintln!(
-                    "[pool] share rejected reason=\"{reason}\" worker={who} job_id={job_id} nonce={nonce} share_difficulty={}",
-                    outcome.share_difficulty
+                tracing::warn!(
+                    reason = %reason,
+                    worker = %mask_address(&self.worker_state(worker_id).map(|w| w.address.clone()).unwrap_or_default()),
+                    worker_name = %self.worker_state(worker_id).map(|w| w.worker_name.clone()).unwrap_or_default(),
+                    job_id = %job_id,
+                    nonce = nonce,
+                    share_difficulty = outcome.share_difficulty,
+                    "share rejected"
                 );
             }
         }
@@ -1548,16 +1571,17 @@ impl PoolCoordinator {
             .iter()
             .map(|r| format!("{}@{}ms", r.difficulty, r.retired_at.elapsed().as_millis()))
             .collect();
-        eprintln!(
-            "[pool] share rejected reason=\"{reason}\" worker={} address={} share_diff={} worker_diff={} previous_diffs=[{}] ms_since_change={} job_age_ms={} pool_hash={}",
-            worker.worker_name,
-            worker.address,
-            hash_difficulty_approx(hash),
-            worker.share_difficulty,
-            previous.join(","),
-            changed_ago.as_millis(),
-            job_age.as_millis(),
-            hex::encode(&hash[..8]),
+        tracing::debug!(
+            reason = %reason,
+            worker_name = %worker.worker_name,
+            address = %mask_address(&worker.address),
+            share_diff = hash_difficulty_approx(hash),
+            worker_diff = worker.share_difficulty,
+            previous_diffs = %previous.join(","),
+            ms_since_change = changed_ago.as_millis(),
+            job_age_ms = job_age.as_millis(),
+            pool_hash = %hex::encode(&hash[..8]),
+            "share rejected (low difficulty)"
         );
         let account = self
             .ledger
@@ -1773,7 +1797,7 @@ impl PoolCoordinator {
                 .await;
             times.block_submit_rpc = submit_started.elapsed();
             if let Err(e) = &submitted {
-                eprintln!("[pool] block candidate rejected at height {block_height}: {e}");
+                tracing::warn!(%e, height = block_height, "block candidate rejected");
             }
             submitted.ok()
         } else {
@@ -1799,14 +1823,23 @@ impl PoolCoordinator {
         let acct = match recorded {
             Ok(acct) => acct,
             Err(e) if block_submission.is_some() => {
-                eprintln!(
-                    "[pool] CRITICAL failed to record the winning share address={} worker={} difficulty={} height={} timestamp={}: {e}; recording its block without it",
-                    worker.address, worker.worker_name, credited_diff, block_height, now_secs
+                tracing::error!(
+                    address = %mask_address(&worker.address),
+                    worker_name = %worker.worker_name,
+                    difficulty = credited_diff,
+                    height = block_height,
+                    timestamp = now_secs,
+                    %e,
+                    "CRITICAL failed to record the winning share; recording its block without it"
                 );
                 MinerAccount::default()
             }
             Err(e) => {
-                eprintln!("[pool] failed to record accepted share for {}: {e}", worker.address);
+                tracing::error!(
+                    address = %mask_address(&worker.address),
+                    %e,
+                    "failed to record accepted share"
+                );
                 return ShareSubmitOutcome {
                     accepted: false,
                     block_found: false,
@@ -1901,14 +1934,19 @@ impl PoolCoordinator {
                             recorded = true;
                             break;
                         }
-                        Err(e) => eprintln!(
-                            "[pool] CRITICAL failed to record found block {bhash} at {h_accepted}: {e}"
+                        Err(e) => tracing::error!(
+                            block = %bhash,
+                            height = h_accepted,
+                            %e,
+                            "CRITICAL failed to record found block"
                         ),
                     }
                 }
                 if !recorded {
-                    eprintln!(
-                        "[pool] CRITICAL block {bhash} at height {h_accepted} was accepted by the node but is NOT in the ledger; credit it manually"
+                    tracing::error!(
+                        block = %bhash,
+                        height = h_accepted,
+                        "CRITICAL block was accepted by the node but is NOT in the ledger; credit it manually"
                     );
                 }
                 {

@@ -119,6 +119,9 @@ impl Harness {
             admin_pubkeys: Vec::new(),
             admin_web_dir: "web/dist-admin".into(),
             admin_window_secs: 60,
+            config: None,
+            log_level: None,
+            log_file: None,
         };
         let coord = PoolCoordinator::open(cfg).unwrap();
         let (_, pool_hash, _) =

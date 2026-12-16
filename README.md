@@ -121,7 +121,7 @@ The ledger stores a schema number in its `meta` table. A build refuses to open a
 
 ## Settings
 
-Every setting is a flag or an environment variable. The flag wins.
+Every setting is a flag, an environment variable, or a key in a TOML file passed with `--config <file>` (or `SCRUPLE_POOL_CONFIG`). A flag wins, then the environment, then the file. `scrupool config check` prints the settings that end up in force with the fee address masked and the passphrase redacted, and an unknown key in the file is an error that names the key.
 
 | Flag | Environment variable | Default | Meaning |
 |---|---|---|---|
@@ -154,6 +154,25 @@ Every setting is a flag or an environment variable. The flag wins.
 | `--expose-public-miners` | `SCRUPLE_POOL_EXPOSE_PUBLIC_MINERS` | `false` | show shortened addresses, worker names and the fee address on the public API |
 | `--admin-pubkeys` | `SCRUPLE_POOL_ADMIN_PUBKEYS` | none | comma separated hex or npub keys allowed to call the admin API. Empty means the admin routes do not exist. A bad entry stops the start |
 | `--admin-window-secs` | `SCRUPLE_POOL_ADMIN_WINDOW_SECS` | `60` | how far a signed request time may differ from now, at most 60 |
+| `--log-level` | `SCRUPLE_POOL_LOG_LEVEL` | `info` | `error`, `warn`, `info`, `debug` or `trace`, or a filter like `scrupool=debug` |
+| `--log-file` | `SCRUPLE_POOL_LOG_FILE` | `<data-dir>/scrupool.log` | path of the rotating log file. Empty or unset means stdout only |
+
+## Logging
+
+Diagnostics go through `tracing` with `tracing_subscriber`, the standard facade the pool already used. File logging and rotation come from `tracing-appender` (MIT, 0.2.6, published 2026-12-15, maintained by the tokio project, Linux and Windows, adds a small `time` dependency and a non blocking writer thread), picked over `flexi_logger` (MIT, 0.32, its own `log` facade with a size rotation option) because the pool already builds on `tracing` and `tracing-appender` keeps one facade and one formatting path for both streams. Rotation is daily, the four newest files are kept (`scrupool.log`, then `scrupool.log.<date>`), and writes go through a non blocking worker so a slow disk never stalls share handling.
+
+The service normally runs in Docker Compose, where stdout is the log that `docker logs` and the log shipper see; the file is for debugging on the host without a log shipper, and lives in the data directory next to the ledger. Set `--log-file` to an empty value for stdout only.
+
+The level is set by `SCRUPLE_POOL_LOG_LEVEL` or `--log-level` at start. `scrupool log` reads the file from the command line:
+
+```bash
+scrupool log path              # where the log file is
+scrupool log tail [lines]      # last lines, 100 by default
+scrupool log export <output>   # every rotated file concatenated, oldest first
+scrupool log level [level]     # print the level, or set it for this process
+```
+
+A panic writes its location, payload and backtrace to the log before the process ends. Wallet files, the mnemonic, RPC cookies and full payout addresses are never logged: a canary test in `src/logging.rs` sends a passphrase and a full address through `config check` and checks neither survives. Addresses that must appear in a log line are shortened by `src/redact.rs`.
 
 ## Operator API
 

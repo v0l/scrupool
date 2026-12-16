@@ -5,6 +5,8 @@ pub mod http;
 pub mod ledger;
 pub mod ledger_check;
 pub mod liveness;
+pub mod logging;
 pub mod payouts;
+pub mod redact;
 pub mod web;
 pub mod verify;

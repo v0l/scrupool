@@ -15,7 +15,7 @@ use crate::coordinator::{
     canonicalize_pool_address, now_unix_secs, BlockTemplateJob, PoolCoordinator,
 };
 use crate::liveness::{
-    disconnect_line, peer_addr, CountingListener, LinkCounters, LinkWatch, PeerConn, PeerPath, SessionEnd,
+    peer_addr, CountingListener, LinkCounters, LinkWatch, PeerConn, PeerPath, SessionEnd,
 };
 use crate::web::{serve_spa, SiteInfo, WebState};
 
@@ -49,7 +49,7 @@ pub async fn serve(listener: tokio::net::TcpListener, coord: Arc<PoolCoordinator
 
 pub fn prepare_accepted_socket(socket: &mut tokio::net::TcpStream) {
     if let Err(e) = socket.set_nodelay(true) {
-        eprintln!("[scrupool] set_nodelay on accepted socket: {e}");
+        tracing::debug!(%e, "set_nodelay on accepted socket");
     }
 }
 
@@ -341,6 +341,7 @@ async fn handle_worker_socket(
         return;
     }
 
+    let agent_label = agent.clone();
     let worker_state = coord.register_worker(
         canon_addr.clone(),
         if worker.trim().is_empty() {
@@ -352,6 +353,15 @@ async fn handle_worker_socket(
         reported_hps,
     );
     let worker_id = worker_state.worker_id.clone();
+    tracing::info!(
+        worker_id = %worker_id,
+        ip = %ip,
+        worker_name = %worker_state.worker_name,
+        agent = %agent_label,
+        reported_hps = worker_state.reported_hps,
+        share_difficulty = worker_state.share_difficulty,
+        "worker connected"
+    );
 
     struct WorkerGuard(Arc<PoolCoordinator>, String);
     impl Drop for WorkerGuard {
@@ -373,7 +383,18 @@ async fn handle_worker_socket(
     };
     if let Err(end) = send_json_live(&mut ws, &mut watch, &welcome).await {
         coord.metrics.record_disconnect(end);
-        eprintln!("{}", disconnect_line(&worker_id, &ip, end, &watch.report()));
+        tracing::warn!(
+            worker_id = %worker_id,
+            ip = %ip,
+            end = %end.label(),
+            bytes_in = watch.report().bytes_in,
+            bytes_out = watch.report().bytes_out,
+            since_last_byte_s = watch.report().since_last_byte.as_secs_f64(),
+            limit_s = watch.report().limit.as_secs_f64(),
+            path = %watch.report().path.label(),
+            session_s = watch.report().session.as_secs_f64(),
+            "worker disconnected"
+        );
         return;
     }
 
@@ -385,7 +406,18 @@ async fn handle_worker_socket(
         let jmsg = job_to_server_msg(&job, worker_state.share_difficulty, ns, ne, true);
         if let Err(end) = send_json_live(&mut ws, &mut watch, &jmsg).await {
             coord.metrics.record_disconnect(end);
-            eprintln!("{}", disconnect_line(&worker_id, &ip, end, &watch.report()));
+            tracing::warn!(
+                worker_id = %worker_id,
+                ip = %ip,
+                end = %end.label(),
+                bytes_in = watch.report().bytes_in,
+                bytes_out = watch.report().bytes_out,
+                since_last_byte_s = watch.report().since_last_byte.as_secs_f64(),
+                limit_s = watch.report().limit.as_secs_f64(),
+                path = %watch.report().path.label(),
+                session_s = watch.report().session.as_secs_f64(),
+                "worker disconnected"
+            );
             return;
         }
     }
@@ -473,7 +505,13 @@ async fn handle_worker_socket(
                                         .ok()
                                         .and_then(|b| <[u8; 32]>::try_from(b).ok())
                                         .map(|h| scruple::pow::hash_difficulty_approx(&h));
-                                    eprintln!("[pool] low difficulty share job_id={job_id} nonce={nonce} miner_claimed_hash={} miner_claimed_difficulty={claimed:?}", &hash_hex[..hash_hex.len().min(16)]);
+                                    tracing::warn!(
+                                        job_id = %job_id,
+                                        nonce = nonce,
+                                        miner_claimed_hash = %hash_hex[..hash_hex.len().min(16)],
+                                        miner_claimed_difficulty = ?claimed,
+                                        "low difficulty share"
+                                    );
                                 }
                                 let out_difficulty = out.share_difficulty;
                                 let ack = PoolServerMsg::ShareAck {
@@ -514,7 +552,18 @@ async fn handle_worker_socket(
         }
     };
     coord.metrics.record_disconnect(end);
-    eprintln!("{}", disconnect_line(&worker_id, &ip, end, &watch.report()));
+    tracing::warn!(
+        worker_id = %worker_id,
+        ip = %ip,
+        end = %end.label(),
+        bytes_in = watch.report().bytes_in,
+        bytes_out = watch.report().bytes_out,
+        since_last_byte_s = watch.report().since_last_byte.as_secs_f64(),
+        limit_s = watch.report().limit.as_secs_f64(),
+        path = %watch.report().path.label(),
+        session_s = watch.report().session.as_secs_f64(),
+        "worker disconnected"
+    );
 }
 
 #[cfg(test)]

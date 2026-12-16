@@ -415,19 +415,6 @@ impl SessionEnd {
     }
 }
 
-pub fn disconnect_line(worker_id: &str, ip: &str, end: SessionEnd, r: &LinkReport) -> String {
-    format!(
-        "[scrupool] worker {worker_id} from {ip} disconnected: {} bytes_in={} bytes_out={} since_last_byte={:.1}s limit={:.1}s path={} session={:.0}s",
-        end.label(),
-        r.bytes_in,
-        r.bytes_out,
-        r.since_last_byte.as_secs_f64(),
-        r.limit.as_secs_f64(),
-        r.path.label(),
-        r.session.as_secs_f64(),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
