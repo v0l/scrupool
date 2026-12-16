@@ -827,60 +827,33 @@ async fn bench_template_external_node() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn measure_log_volume_debug() {
-    measure_log_volume_for("debug").await;
+    let (bytes, level) = churn_measure("debug", 600).await;
+    let minutes = 10.0;
+    println!(
+        "log volume with 50 miners reconnecting every 10 s at {level} level: {bytes} bytes over {minutes:.0} minutes = {per_minute:.0} bytes per minute, {per_day:.0} bytes per day",
+        per_minute = bytes as f64 / minutes,
+        per_day = bytes as f64 / minutes * 1440.0
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn measure_log_volume_churn() {
-    churn_bench("info", 600).await;
-}
-
-async fn measure_log_volume_for(level: &str) {
-    let node = FakeNode::start(HARD_BITS).await;
-    let dir = temp_dir("lat_log");
-    let log_file = dir.join("scrupool.log");
-    std::env::set_var(logging::LOG_FILE_ENV, &log_file);
-    std::env::set_var(logging::LOG_LEVEL_ENV, level);
-    logging::init_with(None, Some(log_file.clone()), logging::DEFAULT_LOG_FREE_SHARE);
-
-    let address = devnet_address();
-    let pool = start_pool(pool_config(&node.addr, &dir, &["--template-poll-ms", "1000"])).await;
-    let poller = tokio::spawn(Arc::clone(&pool.coord).run_template_poller());
-    let (mut miner, _) = FakeMiner::connect(pool.addr, &address, "measure").await;
-    let _job = miner.next_job().await;
-
-    let started = Instant::now();
-    let window = Duration::from_secs(600);
-    let mut next_report = 60u64;
-    while started.elapsed() < window {
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        let secs = started.elapsed().as_secs();
-        if secs >= next_report {
-            let bytes = std::fs::metadata(&log_file).map(|m| m.len()).unwrap_or(0);
-            println!("{secs}s in, {bytes} bytes");
-            next_report += 60;
-        }
-    }
-    let bytes = std::fs::metadata(&log_file).map(|m| m.len()).unwrap_or(0);
-    let minutes = started.elapsed().as_secs_f64() / 60.0;
+    let (bytes, level) = churn_measure("info", 600).await;
+    let minutes = 10.0;
     println!(
-        "log volume with one miner connected at {level} level: {bytes} bytes over {minutes:.1} minutes = {per_minute:.0} bytes per minute, {per_day:.0} bytes per day",
+        "log volume with 50 miners reconnecting every 10 s at {level} level: {bytes} bytes over {minutes:.0} minutes = {per_minute:.0} bytes per minute, {per_day:.0} bytes per day",
         per_minute = bytes as f64 / minutes,
         per_day = bytes as f64 / minutes * 1440.0
     );
-    poller.abort();
-    pool.server.abort();
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
-pub async fn churn_bench(level: &str, window_secs: u64) -> (u64, f64) {
+async fn churn_measure(level: &str, window_secs: u64) -> (u64, String) {
     let node = FakeNode::start(HARD_BITS).await;
     let dir = temp_dir("lat_churn");
     let log_file = dir.join("scrupool.log");
     std::env::set_var(logging::LOG_FILE_ENV, &log_file);
     std::env::set_var(logging::LOG_LEVEL_ENV, level);
-    logging::init_with(None, Some(log_file.clone()), logging::DEFAULT_LOG_FREE_SHARE);
     let pool = start_pool(pool_config(&node.addr, &dir, &["--template-poll-ms", "1000"])).await;
     let poller = tokio::spawn(Arc::clone(&pool.coord).run_template_poller());
 
@@ -913,23 +886,22 @@ pub async fn churn_bench(level: &str, window_secs: u64) -> (u64, f64) {
     let started = Instant::now();
     let window = Duration::from_secs(window_secs);
     let mut next_report = 60u64;
+    let mut last_bytes = 0u64;
     while started.elapsed() < window {
         tokio::time::sleep(Duration::from_millis(500)).await;
         let secs = started.elapsed().as_secs();
         if secs >= next_report {
-            let bytes = std::fs::metadata(&log_file).map(|m| m.len()).unwrap_or(0);
-            println!("{secs}s in, {bytes} bytes file, {} stdout bytes", journalctl_unit_bytes());
+            last_bytes = count_log_bytes(&log_file, &dir);
+            println!("{secs}s in, {last_bytes} bytes, {} reconnects", reconnects_of(&counters));
             next_report += 60;
         }
     }
+    let bytes = last_bytes.max(count_log_bytes(&log_file, &dir));
     let reconnects = reconnects_of(&counters);
     let minutes = started.elapsed().as_secs_f64() / 60.0;
-    let stdout_bytes = journalctl_unit_bytes();
-    let per_minute = stdout_bytes as f64 / minutes;
-    let per_day = per_minute * 1440.0;
     println!(
-        "log volume with {miners} miners reconnecting every {reconnect:?} at {level} level: {stdout_bytes} stdout bytes over {minutes:.1} minutes and {reconnects} reconnects = {per_minute:.0} bytes per minute, {per_day:.0} bytes per day, {per_reconnect:.0} bytes per reconnect",
-        per_reconnect = stdout_bytes as f64 / reconnects.max(1) as f64
+        "{bytes} log bytes over {minutes:.1} minutes and {reconnects} reconnects = {per_reconnect:.0} bytes per reconnect",
+        per_reconnect = bytes as f64 / reconnects.max(1) as f64
     );
     poller.abort();
     for h in handles {
@@ -937,21 +909,20 @@ pub async fn churn_bench(level: &str, window_secs: u64) -> (u64, f64) {
     }
     pool.server.abort();
     let _ = std::fs::remove_dir_all(&dir);
-    (stdout_bytes, per_day)
+    (bytes, level.to_owned())
 }
 
-fn journalctl_unit_bytes() -> u64 {
-    let Ok(output) = std::process::Command::new("journalctl")
-        .args(["--user", "-u", "ib-sp2776-churn", "--no-pager", "-o", "short-iso"])
-        .output()
-    else {
-        return 0;
-    };
-    let text = String::from_utf8_lossy(&output.stdout);
-    text.lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| l.len() as u64 + 1)
-        .sum()
+fn count_log_bytes(log_file: &std::path::Path, dir: &std::path::Path) -> u64 {
+    let mut bytes = std::fs::metadata(log_file).map(|m| m.len()).unwrap_or(0);
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.ends_with(".log") || name.starts_with("scrupool.") {
+                bytes += entry.metadata().map(|m| m.len()).unwrap_or(0);
+            }
+        }
+    }
+    bytes
 }
 
 fn reconnects_of(counters: &[AtomicU64]) -> u64 {
@@ -974,8 +945,9 @@ fn churn_log_volume_stays_within_its_observed_spread() {
         .block_on(async move {
             let mut results = Vec::new();
             for run in 1..=CHURN_SPREAD_RUNS {
-                let (bytes, per_day) = churn_bench("info", CHURN_SPREAD_WINDOW_SECS).await;
-                println!("run {run}: {bytes} stdout bytes, {per_day:.0} bytes per day");
+                let (bytes, _) = churn_measure("info", CHURN_SPREAD_WINDOW_SECS).await;
+                let per_day = bytes as f64 / CHURN_SPREAD_WINDOW_SECS as f64 * 86400.0;
+                println!("run {run}: {bytes} bytes in {CHURN_SPREAD_WINDOW_SECS}s, {per_day:.0} bytes per day");
                 results.push(per_day);
             }
             results
