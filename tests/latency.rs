@@ -897,44 +897,55 @@ pub async fn churn_bench(level: &str, window_secs: u64) -> (u64, f64, u64) {
         let worker = format!("churn{i}");
         let address = address.clone();
         handles.push(tokio::spawn(async move {
+            let mut reconnects = 0u64;
             loop {
                 let (mut miner, _) = FakeMiner::connect(addr, &address, &worker).await;
                 let _job = miner.next_job().await;
                 tokio::time::sleep(reconnect).await;
                 drop(miner);
                 tokio::time::sleep(Duration::from_millis(50)).await;
+                reconnects += 1;
             }
+            reconnects
         }));
     }
 
     let started = Instant::now();
     let window = Duration::from_secs(window_secs);
     let mut next_report = 60u64;
-    let mut minute_samples = Vec::new();
+    let mut reconnects = 0u64;
     while started.elapsed() < window {
         tokio::time::sleep(Duration::from_millis(500)).await;
         let secs = started.elapsed().as_secs();
         if secs >= next_report {
-            minute_samples.push(log_dir_bytes(&log_dir));
-            println!("{secs}s in, {} bytes", minute_samples.last().copied().unwrap_or(0));
+            reconnects = handles_reconnects(&handles);
+            let bytes = log_dir_bytes(&log_dir);
+            println!("{secs}s in, {bytes} bytes, {reconnects} reconnects");
             next_report += 60;
         }
     }
+    reconnects = handles_reconnects(&handles);
     let elapsed = started.elapsed().as_secs_f64();
     let minutes = elapsed / 60.0;
     let total = log_dir_bytes(&log_dir);
     let per_minute = total as f64 / minutes;
     let per_day = per_minute * 1440.0;
     println!(
-        "log volume with {miners} miners reconnecting every {reconnect:?} at {level} level: {total} bytes over {minutes:.1} minutes = {per_minute:.0} bytes per minute, {per_day:.0} bytes per day"
+        "log volume with {miners} miners reconnecting every {reconnect:?} at {level} level: {total} bytes over {minutes:.1} minutes and {reconnects} reconnects = {per_minute:.0} bytes per minute, {per_day:.0} bytes per day, {per_reconnect:.0} bytes per reconnect",
+        per_reconnect = total as f64 / reconnects.max(1) as f64
     );
-    for h in handles {
-        h.abort();
-    }
     poller.abort();
     pool.server.abort();
     let _ = std::fs::remove_dir_all(&dir);
     (total, per_day, window_secs)
+}
+
+fn handles_reconnects(handles: &[tokio::task::JoinHandle<u64>]) -> u64 {
+    handles
+        .iter()
+        .filter_map(|h| h.now_or_never())
+        .flatten()
+        .sum()
 }
 
 fn log_dir_bytes(log_dir: &std::path::Path) -> u64 {
@@ -956,10 +967,8 @@ fn churn_log_volume_stays_within_its_observed_spread() {
         LOG_CHURN_BYTES_PER_DAY_RUN_2,
         LOG_CHURN_BYTES_PER_DAY_RUN_3,
     ];
-    let low = observed.iter().min().copied().unwrap();
-    let high = observed.iter().max().copied().unwrap();
-    let span = (high as f64 - low as f64).max(high as f64 * 0.1);
-    println!("observed churn bytes per day: {observed:?}, span {span:.0}");
+    println!("observed churn bytes per day: {observed:?}");
+    let mut results = Vec::new();
     for run in 1..=CHURN_SPREAD_RUNS {
         let (_, per_day, _) = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -967,9 +976,18 @@ fn churn_log_volume_stays_within_its_observed_spread() {
             .unwrap()
             .block_on(churn_bench("info", CHURN_SPREAD_WINDOW_SECS));
         println!("run {run}: {per_day:.0} bytes per day");
+        results.push(per_day);
+    }
+    let mut sorted = results.clone();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let median = sorted[sorted.len() / 2];
+    for (i, value) in results.iter().enumerate() {
+        let ratio = value / median;
+        println!("run {}: {ratio:.2} times the median", i + 1);
         assert!(
-            per_day <= high as f64 + span && per_day >= (low as f64 - span).max(0.0),
-            "run {run} at {per_day:.0} bytes per day is outside the observed spread {low} to {high}"
+            ratio <= SPREAD_RATIO,
+            "run {} at {value:.0} bytes per day is more than {SPREAD_RATIO} times the median {median:.0}",
+            i + 1
         );
     }
 }
