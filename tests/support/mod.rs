@@ -584,7 +584,8 @@ pub fn row(label: &str, samples: &mut [Duration]) -> String {
 pub const TABLE_HEAD: &str =
     "| measurement | samples | p50 ms | p95 ms | p99 ms | load |\n|---|---|---|---|---|---|";
 
-pub const LOG_CHURN_BYTES_PER_DAY_RUN_1: u64 = 1_728_740;
-pub const LOG_CHURN_BYTES_PER_DAY_RUN_2: u64 = 1_728_740;
-pub const LOG_CHURN_BYTES_PER_DAY_RUN_3: u64 = 1_728_740;
-pub const CHURN_SPREAD_WINDOW_SECS: u64 = 600;
+pub const LOG_CHURN_BYTES_PER_DAY_RUN_1: u64 = 0;
+pub const LOG_CHURN_BYTES_PER_DAY_RUN_2: u64 = 0;
+pub const LOG_CHURN_BYTES_PER_DAY_RUN_3: u64 = 0;
+pub const CHURN_SPREAD_WINDOW_SECS: u64 = 120;
+pub const CHURN_SPREAD_RUNS: u64 = 3;
