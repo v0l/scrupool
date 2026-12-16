@@ -844,6 +844,7 @@ async fn measure_log_volume_for(level: String) {
     let log_file = log_dir.join("scrupool.log");
     std::env::set_var(logging::LOG_FILE_ENV, &log_file);
     std::env::set_var(logging::LOG_LEVEL_ENV, &level);
+    logging::init_with(None, Some(log_file.clone()), logging::DEFAULT_LOG_FREE_SHARE);
 
     let address = devnet_address();
     let pool = start_pool(pool_config(&node.addr, &dir, &["--template-poll-ms", "1000"])).await;
@@ -875,20 +876,6 @@ async fn measure_log_volume_for(level: String) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-fn journalctl_unit_bytes(unit: &str) -> u64 {
-    let Ok(output) = std::process::Command::new("journalctl")
-        .args(["--user", "-u", unit, "--no-pager", "-o", "short-iso", "-n", "0"])
-        .output()
-    else {
-        return 0;
-    };
-    let text = String::from_utf8_lossy(&output.stdout);
-    text.lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| l.len() as u64 + 1)
-        .sum()
-}
-
 pub async fn churn_bench(level: &str, window_secs: u64) -> (u64, f64, u64) {
     let node = FakeNode::start(HARD_BITS).await;
     let dir = temp_dir("lat_churn");
@@ -897,6 +884,7 @@ pub async fn churn_bench(level: &str, window_secs: u64) -> (u64, f64, u64) {
     let log_file = log_dir.join("scrupool.log");
     std::env::set_var(logging::LOG_FILE_ENV, &log_file);
     std::env::set_var(logging::LOG_LEVEL_ENV, level);
+    logging::init_with(None, Some(log_file.clone()), logging::DEFAULT_LOG_FREE_SHARE);
     let pool = start_pool(pool_config(&node.addr, &dir, &["--template-poll-ms", "1000"])).await;
     let poller = tokio::spawn(Arc::clone(&pool.coord).run_template_poller());
 
@@ -934,7 +922,7 @@ pub async fn churn_bench(level: &str, window_secs: u64) -> (u64, f64, u64) {
     }
     let elapsed = started.elapsed().as_secs_f64();
     let minutes = elapsed / 60.0;
-    let total = log_dir_bytes(&log_dir) + startup_log_bytes(&log_dir);
+    let total = log_dir_bytes(&log_dir);
     let per_minute = total as f64 / minutes;
     let per_day = per_minute * 1440.0;
     println!(
@@ -958,24 +946,6 @@ fn log_dir_bytes(log_dir: &std::path::Path) -> u64 {
         .filter_map(|e| e.metadata().ok())
         .map(|m| m.len())
         .sum()
-}
-
-fn startup_log_bytes(log_dir: &std::path::Path) -> u64 {
-    let mut bytes = 0;
-    for entry in std::fs::read_dir(log_dir).ok().into_iter().flatten().flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if name.ends_with(".log") {
-            continue;
-        }
-        if let Ok(content) = std::fs::read_to_string(entry.path()) {
-            bytes += content
-                .lines()
-                .filter(|l| l.contains("startup"))
-                .map(|l| l.len() as u64 + 1)
-                .sum::<u64>();
-        }
-    }
-    bytes
 }
 
 #[test]
