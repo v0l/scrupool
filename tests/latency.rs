@@ -935,7 +935,7 @@ pub async fn churn_bench(level: &str, window_secs: u64) -> (u64, f64, u64) {
         }
     }
     let bytes = std::fs::metadata(&log_file).map(|m| m.len()).unwrap_or(0);
-    for entry in std::fs::read_dir(&log_dir).flatten() {
+    for entry in std::fs::read_dir(&log_dir).ok().into_iter().flatten() {
         let p = entry.path();
         println!(
             "log dir entry {} is {} bytes",
