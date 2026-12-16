@@ -897,14 +897,12 @@ pub async fn churn_bench(level: &str, window_secs: u64) -> (u64, f64, u64) {
         let addr = pool.addr;
         let worker = format!("churn{i}");
         handles.push(tokio::spawn(async move {
-            let mut reconnects = 0u64;
             loop {
-                let (mut miner, _) = FakeMiner::connect(addr, &address, &worker).await;
+                let (miner, _) = FakeMiner::connect(addr, &address, &worker).await;
                 let _job = miner.next_job().await;
                 tokio::time::sleep(reconnect).await;
-                drop(miner.ws);
+                drop(miner);
                 tokio::time::sleep(Duration::from_millis(50)).await;
-                reconnects += 1;
             }
         }));
     }

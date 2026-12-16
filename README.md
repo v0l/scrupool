@@ -156,6 +156,7 @@ Every setting is a flag, an environment variable, or a key in a TOML file passed
 | `--admin-window-secs` | `SCRUPLE_POOL_ADMIN_WINDOW_SECS` | `60` | how far a signed request time may differ from now, at most 60 |
 | `--log-level` | `SCRUPLE_POOL_LOG_LEVEL` | `info` | `error`, `warn`, `info`, `debug` or `trace`, or a filter like `scrupool=debug` |
 | `--log-file` | `SCRUPLE_POOL_LOG_FILE` | `<data-dir>/scrupool.log` | path of the rotating log file. Empty or unset means stdout only |
+| `--log-free-share` | `SCRUPLE_POOL_LOG_FREE_SHARE` | `20` | denominator of the free space of the data directory's file system that the log may use. The shown `--log-keep-days` default is that share divided by the measured daily log volume below. 20 (a twentieth) is a default chosen to hold a day of a very noisy pool on a 4 GB volume, not a measurement |
 
 ## Logging
 

@@ -15,7 +15,11 @@ pub const LOG_FILE_NAME: &str = "scrupool.log";
 
 pub const LOG_BYTES_PER_DAY_STEADY: u64 = 112_640;
 pub const LOG_BYTES_PER_DAY_CHURN: u64 = 806_250;
-pub const LOG_BYTES_PER_DAY: u64 = LOG_BYTES_PER_DAY_CHURN.max(LOG_BYTES_PER_DAY_STEADY);
+pub const LOG_BYTES_PER_DAY: u64 = if LOG_BYTES_PER_DAY_CHURN > LOG_BYTES_PER_DAY_STEADY {
+    LOG_BYTES_PER_DAY_CHURN
+} else {
+    LOG_BYTES_PER_DAY_STEADY
+};
 pub const DEFAULT_LOG_FREE_SHARE: u64 = 20;
 pub const MIN_KEEP_DAYS: u64 = 1;
 
@@ -370,7 +374,6 @@ mod tests {
     #[test]
     fn a_smaller_free_share_keeps_more_days_than_the_default() {
         let dir = unique_dir("keep-days-share");
-        let free = free_space_bytes(&dir).expect("free space on the temp filesystem");
         let default_days = default_keep_days(&dir, DEFAULT_LOG_FREE_SHARE);
         let tight = default_keep_days(&dir, DEFAULT_LOG_FREE_SHARE * 2);
         let generous = default_keep_days(&dir, 1);
