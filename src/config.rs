@@ -12,8 +12,12 @@ use scruple::params::Network;
     about = "Headless pure-Rust PPLNS mining pool coordinator for Scruple (XSL / ℈)"
 )]
 pub struct PoolConfig {
-    /// TOML file with any of the settings below; flags and environment variables win over it
-    #[arg(long, global = true, env = "SCRUPLE_POOL_CONFIG")]
+    #[arg(
+        long,
+        global = true,
+        env = "SCRUPLE_POOL_CONFIG",
+        help = "TOML file with any of the settings below; flags and environment variables win over it"
+    )]
     pub config: Option<PathBuf>,
     /// Network preset (`mainnet`, `testnet`, or `devnet`)
     #[arg(long, env = "SCRUPLE_POOL_NETWORK", default_value = "mainnet")]
@@ -155,13 +159,26 @@ pub struct PoolConfig {
     #[arg(long, env = "SCRUPLE_POOL_ADMIN_WINDOW_SECS", default_value_t = 60)]
     pub admin_window_secs: u64,
 
-    /// Log level (`error`, `warn`, `info`, `debug`, `trace`), or a filter like `scrupool=debug`; wins over `SCRUPLE_POOL_LOG_LEVEL`
-    #[arg(long, env = "SCRUPLE_POOL_LOG_LEVEL")]
+    #[arg(
+        long,
+        env = "SCRUPLE_POOL_LOG_LEVEL",
+        help = "Log level (`error`, `warn`, `info`, `debug`, `trace`), or a filter like `scrupool=debug`; wins over `SCRUPLE_POOL_LOG_LEVEL`"
+    )]
     pub log_level: Option<String>,
 
-    /// Path of the rotating log file; default is `<data-dir>/scrupool.log`. Empty or unset means stdout only
-    #[arg(long, env = "SCRUPLE_POOL_LOG_FILE")]
+    #[arg(
+        long,
+        env = "SCRUPLE_POOL_LOG_FILE",
+        help = "Path of the rotating log file; default is `<data-dir>/scrupool.log`. Empty or unset means stdout only"
+    )]
     pub log_file: Option<PathBuf>,
+
+    #[arg(
+        long,
+        env = "SCRUPLE_POOL_LOG_KEEP_DAYS",
+        help = "How many days of log files to keep; the shown default is computed from the measured log volume and the free space of the data directory"
+    )]
+    pub log_keep_days: Option<u64>,
 }
 
 impl PoolConfig {
@@ -218,7 +235,7 @@ impl PoolConfig {
     }
 }
 
-pub const KNOWN_CONFIG_KEYS: [&str; 32] = [
+pub const KNOWN_CONFIG_KEYS: [&str; 33] = [
     "network",
     "listen",
     "data_dir",
@@ -251,6 +268,7 @@ pub const KNOWN_CONFIG_KEYS: [&str; 32] = [
     "admin_window_secs",
     "log_level",
     "log_file",
+    "log_keep_days",
 ];
 
 fn default_of(flag: &str) -> Option<&'static str> {
@@ -319,7 +337,7 @@ fn explicit_keys(args: &[String]) -> Vec<String> {
 }
 
 fn env_key_of(flag: &str) -> Option<&'static str> {
-    let pairs: [(&str, &str); 32] = [
+    let pairs: [(&str, &str); 33] = [
         ("--network", "network"),
         ("--listen", "listen"),
         ("--data-dir", "data_dir"),
@@ -352,6 +370,7 @@ fn env_key_of(flag: &str) -> Option<&'static str> {
         ("--admin-web-dir", "admin_web_dir"),
         ("--log-level", "log_level"),
         ("--log-file", "log_file"),
+        ("--log-keep-days", "log_keep_days"),
     ];
     pairs.iter().find(|(f, _)| *f == flag).map(|(_, k)| *k)
 }
@@ -365,7 +384,7 @@ fn env_set() -> BTreeSet<String> {
         "--min-share-diff", "--target-share-secs", "--max-conns-per-ip", "--template-poll-ms",
         "--verify-threads", "--payout-interval-secs", "--trusted-proxies", "--payout-cooldown-secs",
         "--keepalive-secs", "--missed-keepalives", "--wallet-passphrase", "--expose-public-miners",
-        "--admin-pubkeys", "--admin-window-secs", "--admin-web-dir", "--log-level", "--log-file",
+        "--admin-pubkeys", "--admin-window-secs", "--admin-web-dir", "--log-level", "--log-file", "--log-keep-days",
     ] {
         if let Some(key) = env_key_of(flag) {
             let var = format!("SCRUPLE_POOL_{}", key.to_uppercase());
@@ -544,6 +563,13 @@ pub fn render_effective(config: &PoolConfig) -> Result<String, String> {
             .as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "(default: data_dir/scrupool.log)".to_owned()),
+    );
+    push(
+        "log_keep_days",
+        config
+            .log_keep_days
+            .map(|d| d.to_string())
+            .unwrap_or_else(|| format!("({})", crate::logging::default_keep_days(&config.data_dir))),
     );
     if let Some(path) = &config.config {
         let table = load_config_file(path)?;

@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::Parser;
@@ -37,7 +37,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         match raw_args.get(2).map(String::as_str) {
             Some("path") => {
                 let config = scrupool::config::effective(&raw_args)?;
-                println!("{}", log_file_for(&config).display());
+                println!(
+                    "{}",
+                    config
+                        .log_file
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| {
+                            logging::log_file_path(&config.data_dir)
+                                .display()
+                                .to_string()
+                        })
+                );
             }
             Some("tail") => {
                 let lines = raw_args
@@ -45,8 +56,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .and_then(|v| v.parse::<usize>().ok())
                     .unwrap_or(100);
                 let config = scrupool::config::effective(&raw_args)?;
-                let path = log_file_for(&config);
-                let all = read_log_files(&path)?;
+                let all = logging::read_log_files(&log_file_for(&config))?;
                 let kept: Vec<&str> = all.lines().rev().take(lines).collect();
                 print!("{}", kept.into_iter().rev().collect::<Vec<_>>().join("\n"));
             }
@@ -56,7 +66,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .get(3)
                     .map(PathBuf::from)
                     .ok_or("usage: scrupool log export <output file>")?;
-                let combined = read_log_files(&log_file_for(&config))?;
+                let combined = logging::read_log_files(&log_file_for(&config))?;
                 std::fs::write(&out, combined)
                     .map_err(|e| format!("write {}: {e}", out.display()))?;
             }
@@ -93,15 +103,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let config = PoolConfig::try_parse_from(std::env::args())?;
     config.validate()?;
-    if let Some(path) = &config.log_file {
-        std::env::set_var(logging::LOG_FILE_ENV, path);
-    } else {
-        std::env::set_var(logging::LOG_FILE_ENV, logging::log_file_path(&config.data_dir));
-    }
     if let Some(level) = config.log_level.as_deref() {
         std::env::set_var(logging::LOG_LEVEL_ENV, level);
     }
-    logging::init();
+    logging::init_with(config.log_keep_days, config.log_file.clone());
     let revision = option_env!("SCRUPLE_POOL_REVISION").unwrap_or("dev");
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
@@ -167,20 +172,4 @@ fn log_file_for(config: &PoolConfig) -> PathBuf {
         .log_file
         .clone()
         .unwrap_or_else(|| logging::log_file_path(&config.data_dir))
-}
-
-fn read_log_files(log_path: &Path) -> Result<String, String> {
-    let mut combined = String::new();
-    for file in logging::log_files_for(log_path) {
-        let content = std::fs::read_to_string(&file)
-            .map_err(|e| format!("read {}: {e}", file.display()))?;
-        combined.push_str(&content);
-        if !combined.ends_with('\n') {
-            combined.push('\n');
-        }
-    }
-    if combined.is_empty() {
-        return Err(format!("no log files found for {}", log_path.display()));
-    }
-    Ok(combined)
 }

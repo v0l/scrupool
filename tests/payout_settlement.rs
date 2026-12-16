@@ -122,6 +122,7 @@ impl Harness {
             config: None,
             log_level: None,
             log_file: None,
+            log_keep_days: None,
         };
         let coord = PoolCoordinator::open(cfg).unwrap();
         let (_, pool_hash, _) =

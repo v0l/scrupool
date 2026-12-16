@@ -12,6 +12,7 @@ use scruple::pow::{RandomXEngine, RandomXMiner, RandomXMode, U256};
 use scruple::types::BlockHeader;
 use scrupool::coordinator::{ShareStageTimes, PoolCoordinator};
 use scrupool::ledger::PoolLedger;
+use scrupool::logging;
 use support::*;
 use tokio::sync::mpsc;
 
@@ -818,6 +819,49 @@ async fn bench_template_external_node() {
     let pulse = pool.coord.node_and_template_pulse();
     println!("last poll error: {:?}, last poll ms: {}", pulse.last_poll_error, pulse.last_poll_millis);
     print_table("Pool against an external node, block mined to job at miner", &[row("external node", &mut samples)]);
+    poller.abort();
+    pool.server.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn measure_log_volume() {
+    let node = FakeNode::start(HARD_BITS).await;
+    let dir = temp_dir("lat_log");
+    let log_dir = dir.join("logs");
+    std::fs::create_dir_all(&log_dir).unwrap();
+    let log_file = log_dir.join("scrupool.log");
+    std::env::set_var(logging::LOG_FILE_ENV, &log_file);
+    std::env::set_var(logging::LOG_LEVEL_ENV, "info");
+    logging::init_with(None, Some(log_file.clone()));
+
+    let address = devnet_address();
+    let pool = start_pool(pool_config(&node.addr, &dir, &[])).await;
+    let poller = tokio::spawn(Arc::clone(&pool.coord).run_template_poller());
+    let (mut miner, _) = FakeMiner::connect(pool.addr, &address, "measure").await;
+    let _job = miner.next_job().await;
+
+    let started = Instant::now();
+    let window = Duration::from_secs(600);
+    let mut next_report = 60u64;
+    while started.elapsed() < window {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let secs = started.elapsed().as_secs();
+        if secs >= next_report {
+            let bytes = std::fs::metadata(&log_file).map(|m| m.len()).unwrap_or(0);
+            println!("{secs}s in, {bytes} bytes");
+            next_report += 60;
+        }
+    }
+    let bytes = std::fs::metadata(&log_file).map(|m| m.len()).unwrap_or(0);
+    let minutes = started.elapsed().as_secs_f64() / 60.0;
+    println!(
+        "log volume with one miner connected at info level: {bytes} bytes over {:.1} minutes = {:.0} bytes per minute, {:.0} bytes per day",
+        minutes,
+        bytes as f64 / minutes,
+        bytes as f64 / minutes * 1440.0
+    );
     poller.abort();
     pool.server.abort();
     let _ = std::fs::remove_dir_all(&dir);

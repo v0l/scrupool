@@ -12,7 +12,10 @@ use tracing_subscriber::util::SubscriberInitExt;
 pub const LOG_LEVEL_ENV: &str = "SCRUPLE_POOL_LOG_LEVEL";
 pub const LOG_FILE_ENV: &str = "SCRUPLE_POOL_LOG_FILE";
 pub const LOG_FILE_NAME: &str = "scrupool.log";
-pub const LOG_MAX_FILES: usize = 4;
+
+pub const MEASURED_BYTES_PER_DAY: u64 = 32_000_000;
+pub const RETENTION_FRACTION: u64 = 20;
+pub const MIN_KEEP_DAYS: u64 = 1;
 
 type EnvFilter = tracing_subscriber::EnvFilter;
 
@@ -22,6 +25,32 @@ static GUARD: OnceLock<Option<WorkerGuard>> = OnceLock::new();
 
 pub fn log_file_path(data_dir: &Path) -> PathBuf {
     data_dir.join(LOG_FILE_NAME)
+}
+
+pub fn free_space_bytes(path: &Path) -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut stat = unsafe { std::mem::zeroed::<libc::statfs>() };
+        let c_path = std::ffi::CString::new(path.as_os_str().to_string_lossy().as_ref()).ok()?;
+        if unsafe { libc::statfs(c_path.as_ptr(), &mut stat) } != 0 {
+            return None;
+        }
+        Some((stat.f_bavail as u64).saturating_mul(stat.f_bsize as u64))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+pub fn default_keep_days(data_dir: &Path) -> u64 {
+    let budget = free_space_bytes(data_dir)
+        .map(|free| free / RETENTION_FRACTION)
+        .filter(|b| *b > 0)
+        .unwrap_or(u64::MAX);
+    let days = budget / MEASURED_BYTES_PER_DAY;
+    days.clamp(MIN_KEEP_DAYS, u64::from(u32::MAX))
 }
 
 pub fn build_filter() -> EnvFilter {
@@ -46,6 +75,15 @@ fn split_log_path(path: &Path) -> (PathBuf, String, String) {
 }
 
 pub fn init() {
+    let log_file = std::env::var(LOG_FILE_ENV)
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    init_with(None, log_file)
+}
+
+pub fn init_with(keep_days: Option<u64>, log_file: Option<PathBuf>) {
     let filter = build_filter();
     let (reload_layer, handle) = reload::Layer::new(filter.clone());
     let _ = RELOAD.set(handle);
@@ -54,20 +92,25 @@ pub fn init() {
         .with_writer(std::io::stdout)
         .compact();
 
-    let file_path = std::env::var(LOG_FILE_ENV)
-        .ok()
-        .map(|v| v.trim().to_owned())
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from);
+    let file_path = log_file.or_else(|| {
+        std::env::var(LOG_FILE_ENV)
+            .ok()
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    });
 
     match file_path.clone() {
         Some(path) => {
-            let directory = split_log_path(&path).0;
+            let (directory, stem, suffix) = split_log_path(&path);
+            let max_files = keep_days
+                .unwrap_or_else(|| default_keep_days(&directory))
+                .max(MIN_KEEP_DAYS);
             match RollingFileAppender::builder()
                 .rotation(Rotation::DAILY)
-                .filename_prefix("scrupool")
-                .filename_suffix("log")
-                .max_log_files(LOG_MAX_FILES)
+                .filename_prefix(stem)
+                .filename_suffix(suffix)
+                .max_log_files(max_files as usize)
                 .build(directory)
             {
                 Ok(appender) => {
@@ -185,6 +228,22 @@ pub fn log_files_for(path: &Path) -> Vec<PathBuf> {
     files
 }
 
+pub fn read_log_files(log_path: &Path) -> Result<String, String> {
+    let mut combined = String::new();
+    for file in log_files_for(log_path) {
+        let content = std::fs::read_to_string(&file)
+            .map_err(|e| format!("read {}: {e}", file.display()))?;
+        combined.push_str(&content);
+        if !combined.ends_with('\n') {
+            combined.push('\n');
+        }
+    }
+    if combined.is_empty() {
+        return Err(format!("no log files found for {}", log_path.display()));
+    }
+    Ok(combined)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -239,5 +298,64 @@ mod tests {
         assert!(!rendered.contains(passphrase), "{rendered}");
         assert!(!rendered.contains(addr), "{rendered}");
         assert!(rendered.contains("rpc_cookie = /run/scruple/.cookie"), "{rendered}");
+    }
+
+    fn unique_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "scrupool-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_plain_key_value_document_parses_as_a_table() {
+        let dir = unique_dir("toml-doc");
+        let path = dir.join("pool.toml");
+        std::fs::write(&path, "pool_name = \"from file\"\nlisten = \"127.0.0.1:9999\"\n").unwrap();
+        let table = crate::config::load_config_file(&path).unwrap();
+        assert_eq!(table["pool_name"].as_str().unwrap(), "from file");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn tail_and_export_read_rotated_files_when_the_plain_name_is_gone() {
+        let dir = unique_dir("tail-rotated");
+        let log = dir.join("scrupool.log");
+        std::fs::write(dir.join("scrupool.log.2026-12-15"), "old line\n").unwrap();
+        std::fs::write(dir.join("scrupool.log.2026-12-16"), "new line\n").unwrap();
+        let combined = read_log_files(&log).unwrap();
+        assert!(combined.contains("old line"), "{combined}");
+        assert!(combined.contains("new line"), "{combined}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_empty_log_file_setting_means_stdout_only() {
+        let dir = unique_dir("stdout-only");
+        std::env::set_var(LOG_FILE_ENV, "   ");
+        init_with(None, None);
+        assert!(file_log_path().is_none());
+        std::env::remove_var(LOG_FILE_ENV);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn keep_days_default_is_derived_from_free_space_and_the_measured_volume() {
+        let dir = unique_dir("keep-days");
+        let free = free_space_bytes(&dir).expect("free space on the temp filesystem");
+        let days = default_keep_days(&dir);
+        assert!(days >= MIN_KEEP_DAYS, "days {days}");
+        if free / RETENTION_FRACTION >= MEASURED_BYTES_PER_DAY {
+            assert_eq!(days, free / RETENTION_FRACTION / MEASURED_BYTES_PER_DAY);
+        } else {
+            assert_eq!(days, MIN_KEEP_DAYS);
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

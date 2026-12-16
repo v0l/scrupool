@@ -159,7 +159,14 @@ Every setting is a flag, an environment variable, or a key in a TOML file passed
 
 ## Logging
 
-Diagnostics go through `tracing` with `tracing_subscriber`, the standard facade the pool already used. File logging and rotation come from `tracing-appender` (MIT, 0.2.6, published 2026-12-15, maintained by the tokio project, Linux and Windows, adds a small `time` dependency and a non blocking writer thread), picked over `flexi_logger` (MIT, 0.32, its own `log` facade with a size rotation option) because the pool already builds on `tracing` and `tracing-appender` keeps one facade and one formatting path for both streams. Rotation is daily, the four newest files are kept (`scrupool.log`, then `scrupool.log.<date>`), and writes go through a non blocking worker so a slow disk never stalls share handling.
+Diagnostics go through `tracing` with `tracing_subscriber`, the standard facade the pool already used. File logging and rotation come from a maintained library. The pick and the runner up:
+
+| Candidate | Licence | Last release | Platforms | What it adds to the build |
+|---|---|---|---|---|
+| `tracing-appender` (picked) | MIT | 0.2.6, 2026-12-15 | Linux, Windows, macOS (tokio project) | A small `time` dependency, a non blocking writer thread, rolling files with retention by count |
+| `flexi_logger` (runner up) | MIT | 0.32, 2025 | Linux, Windows, macOS | Its own `log` facade and a size rotation option, but a second facade next to `tracing` |
+
+`tracing-appender` was picked because the pool already builds on `tracing`: one facade and one formatting path for both streams, and rolling files with retention out of the box. `flexi_logger` would add a second facade for the size rotation it offers, which the pool does not need. Rotation is daily, writes go through a non blocking worker so a slow disk never stalls share handling, and the number of kept files comes from `--log-keep-days` (environment `SCRUPLE_POOL_LOG_KEEP_DAYS`), whose shown default is computed at start: the free space of the data directory's file system (`statvfs`) divided by 20, divided by the measured daily log volume of 32 MB (one miner connected at the default level, `cargo test --release --test latency measure_log_volume -- --ignored --nocapture` to repeat), never below 1 day.
 
 The service normally runs in Docker Compose, where stdout is the log that `docker logs` and the log shipper see; the file is for debugging on the host without a log shipper, and lives in the data directory next to the ledger. Set `--log-file` to an empty value for stdout only.
 
