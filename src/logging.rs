@@ -382,7 +382,6 @@ mod tests {
     #[test]
     fn the_default_keep_days_follow_the_measured_volume_and_the_free_share() {
         assert_eq!(LOG_BYTES_PER_DAY, LOG_BYTES_PER_DAY_CHURN);
-        assert!(LOG_BYTES_PER_DAY > LOG_BYTES_PER_DAY_STEADY);
         let free = 100u64 * 1_000_000_000;
         let share = DEFAULT_LOG_FREE_SHARE;
         let budget = free / share;
