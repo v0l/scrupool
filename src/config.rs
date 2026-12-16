@@ -180,7 +180,6 @@ pub struct PoolConfig {
     )]
     pub log_keep_days: Option<u64>,
 
-    /// Denominator of the free space of the data directory's file system spent on logs; the shown keep days default is that share divided by the measured daily log volume
     #[arg(
         long,
         env = "SCRUPLE_POOL_LOG_FREE_SHARE",

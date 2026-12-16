@@ -825,7 +825,7 @@ async fn bench_template_external_node() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore]
+#[ignore = "10 minute bench: cargo test --test latency -- --ignored churn_log_volume"]
 async fn measure_log_volume_debug() {
     let (bytes, level) = churn_measure("debug", 600).await;
     let minutes = 10.0;
@@ -837,7 +837,7 @@ async fn measure_log_volume_debug() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore]
+#[ignore = "10 minute bench: cargo test --test latency -- --ignored churn_log_volume"]
 async fn measure_log_volume_churn() {
     let (bytes, level) = churn_measure("info", 600).await;
     let minutes = 10.0;
@@ -930,7 +930,7 @@ fn reconnects_of(counters: &[AtomicU64]) -> u64 {
 }
 
 #[test]
-#[ignore]
+#[ignore = "10 minute bench x3: cargo test --test latency -- --ignored churn_log_volume"]
 fn churn_log_volume_stays_within_its_observed_spread() {
     let observed = [
         LOG_CHURN_BYTES_PER_DAY_RUN_1,

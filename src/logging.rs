@@ -13,8 +13,8 @@ pub const LOG_LEVEL_ENV: &str = "SCRUPLE_POOL_LOG_LEVEL";
 pub const LOG_FILE_ENV: &str = "SCRUPLE_POOL_LOG_FILE";
 pub const LOG_FILE_NAME: &str = "scrupool.log";
 
-pub const LOG_BYTES_PER_DAY_STEADY: u64 = 112_640;
-pub const LOG_BYTES_PER_DAY_CHURN: u64 = 1_728_740;
+pub const LOG_BYTES_PER_DAY_STEADY: u64 = 736;
+pub const LOG_BYTES_PER_DAY_CHURN: u64 = 100_631;
 pub const LOG_BYTES_PER_DAY: u64 = if LOG_BYTES_PER_DAY_CHURN > LOG_BYTES_PER_DAY_STEADY {
     LOG_BYTES_PER_DAY_CHURN
 } else {
@@ -377,5 +377,23 @@ mod tests {
         assert!(generous >= default_days, "generous {generous} default {default_days}");
         assert_eq!(default_keep_days(&dir, 0), default_keep_days(&dir, 1));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_default_keep_days_follow_the_measured_volume_and_the_free_share() {
+        assert_eq!(LOG_BYTES_PER_DAY, LOG_BYTES_PER_DAY_CHURN);
+        assert!(LOG_BYTES_PER_DAY > LOG_BYTES_PER_DAY_STEADY);
+        let free = 100u64 * 1_000_000_000;
+        let share = DEFAULT_LOG_FREE_SHARE;
+        let budget = free / share;
+        let expected = (budget / LOG_BYTES_PER_DAY).clamp(MIN_KEEP_DAYS, u64::from(u32::MAX));
+        assert_eq!(expected, free / share / LOG_BYTES_PER_DAY);
+        let tight_share = share * 2;
+        assert_eq!(free / tight_share / LOG_BYTES_PER_DAY, expected / 2);
+        let small_free = 1_000_000u64;
+        assert_eq!(
+            (small_free / share / LOG_BYTES_PER_DAY).clamp(MIN_KEEP_DAYS, u64::from(u32::MAX)),
+            MIN_KEEP_DAYS
+        );
     }
 }
