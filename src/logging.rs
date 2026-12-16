@@ -87,14 +87,10 @@ pub fn init() {
         .map(|v| v.trim().to_owned())
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
-    init_with(None, log_file)
+    init_with(None, log_file, DEFAULT_LOG_FREE_SHARE)
 }
 
-pub fn init_with(keep_days: Option<u64>, log_file: Option<PathBuf>) {
-    init_with_share(keep_days, log_file, DEFAULT_LOG_FREE_SHARE)
-}
-
-pub fn init_with_share(keep_days: Option<u64>, log_file: Option<PathBuf>, free_share: u64) {
+pub fn init_with(keep_days: Option<u64>, log_file: Option<PathBuf>, free_share: u64) {
     let filter = build_filter();
     let (reload_layer, handle) = reload::Layer::new(filter.clone());
     let _ = RELOAD.set(handle);
@@ -350,7 +346,7 @@ mod tests {
     fn an_empty_log_file_setting_means_stdout_only() {
         let dir = unique_dir("stdout-only");
         std::env::set_var(LOG_FILE_ENV, "   ");
-        init_with(None, None);
+        init_with(None, None, DEFAULT_LOG_FREE_SHARE);
         assert!(file_log_path().is_none());
         std::env::remove_var(LOG_FILE_ENV);
         std::fs::remove_dir_all(&dir).ok();

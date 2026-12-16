@@ -844,7 +844,7 @@ async fn measure_log_volume_for(level: String) {
     let log_file = log_dir.join("scrupool.log");
     std::env::set_var(logging::LOG_FILE_ENV, &log_file);
     std::env::set_var(logging::LOG_LEVEL_ENV, &level);
-    logging::init_with(None, Some(log_file.clone()));
+    logging::init_with(None, Some(log_file.clone()), logging::DEFAULT_LOG_FREE_SHARE);
 
     let address = devnet_address();
     let pool = start_pool(pool_config(&node.addr, &dir, &["--template-poll-ms", "1000"])).await;
@@ -884,7 +884,7 @@ pub async fn churn_bench(level: &str, window_secs: u64) -> (u64, f64, u64) {
     let log_file = log_dir.join("scrupool.log");
     std::env::set_var(logging::LOG_FILE_ENV, &log_file);
     std::env::set_var(logging::LOG_LEVEL_ENV, level);
-    logging::init_with(None, Some(log_file.clone()));
+    logging::init_with(None, Some(log_file.clone()), logging::DEFAULT_LOG_FREE_SHARE);
 
     let pool = start_pool(pool_config(&node.addr, &dir, &["--template-poll-ms", "1000"])).await;
     let poller = tokio::spawn(Arc::clone(&pool.coord).run_template_poller());
@@ -896,9 +896,10 @@ pub async fn churn_bench(level: &str, window_secs: u64) -> (u64, f64, u64) {
     for i in 0..miners {
         let addr = pool.addr;
         let worker = format!("churn{i}");
+        let address = address.clone();
         handles.push(tokio::spawn(async move {
             loop {
-                let (miner, _) = FakeMiner::connect(addr, &address, &worker).await;
+                let (mut miner, _) = FakeMiner::connect(addr, &address, &worker).await;
                 let _job = miner.next_job().await;
                 tokio::time::sleep(reconnect).await;
                 drop(miner);
