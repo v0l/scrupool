@@ -891,40 +891,39 @@ pub async fn churn_bench(level: &str, window_secs: u64) -> (u64, f64, u64) {
     let miners = 50usize;
     let reconnect = Duration::from_secs(10);
     let address = devnet_address();
+    let counters: Arc<Vec<AtomicU64>> = Arc::new((0..miners).map(|_| AtomicU64::new(0)).collect());
     let mut handles = Vec::new();
     for i in 0..miners {
         let addr = pool.addr;
         let worker = format!("churn{i}");
         let address = address.clone();
+        let counter = Arc::clone(&counters[i]);
         handles.push(tokio::spawn(async move {
-            let mut reconnects = 0u64;
             loop {
                 let (mut miner, _) = FakeMiner::connect(addr, &address, &worker).await;
                 let _job = miner.next_job().await;
                 tokio::time::sleep(reconnect).await;
                 drop(miner);
                 tokio::time::sleep(Duration::from_millis(50)).await;
-                reconnects += 1;
+                counter.fetch_add(1, Ordering::Relaxed);
             }
-            reconnects
         }));
     }
 
     let started = Instant::now();
     let window = Duration::from_secs(window_secs);
     let mut next_report = 60u64;
-    let mut reconnects = 0u64;
     while started.elapsed() < window {
         tokio::time::sleep(Duration::from_millis(500)).await;
         let secs = started.elapsed().as_secs();
         if secs >= next_report {
-            reconnects = handles_reconnects(&handles);
+            let reconnects = reconnects_of(&counters);
             let bytes = log_dir_bytes(&log_dir);
             println!("{secs}s in, {bytes} bytes, {reconnects} reconnects");
             next_report += 60;
         }
     }
-    reconnects = handles_reconnects(&handles);
+    let reconnects = reconnects_of(&counters);
     let elapsed = started.elapsed().as_secs_f64();
     let minutes = elapsed / 60.0;
     let total = log_dir_bytes(&log_dir);
@@ -935,17 +934,16 @@ pub async fn churn_bench(level: &str, window_secs: u64) -> (u64, f64, u64) {
         per_reconnect = total as f64 / reconnects.max(1) as f64
     );
     poller.abort();
+    for h in handles {
+        h.abort();
+    }
     pool.server.abort();
     let _ = std::fs::remove_dir_all(&dir);
     (total, per_day, window_secs)
 }
 
-fn handles_reconnects(handles: &[tokio::task::JoinHandle<u64>]) -> u64 {
-    handles
-        .iter()
-        .map(|h| h.poll())
-        .filter_map(|p| p.ok().flatten())
-        .sum()
+fn reconnects_of(counters: &[AtomicU64]) -> u64 {
+    counters.iter().map(|c| c.load(Ordering::Relaxed)).sum()
 }
 
 fn log_dir_bytes(log_dir: &std::path::Path) -> u64 {
