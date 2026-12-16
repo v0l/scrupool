@@ -876,6 +876,17 @@ async fn measure_log_volume_for(level: String) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+fn journalctl_unit_bytes(unit: &str) -> u64 {
+    let Ok(output) = std::process::Command::new("journalctl")
+        .args(["--user", "-u", unit, "--no-pager", "-o", "cat"])
+        .output()
+    else {
+        return 0;
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.lines().map(|l| l.len() as u64 + 1).sum()
+}
+
 pub async fn churn_bench(level: &str, window_secs: u64) -> (u64, f64, u64) {
     let node = FakeNode::start(HARD_BITS).await;
     let dir = temp_dir("lat_churn");
@@ -922,10 +933,11 @@ pub async fn churn_bench(level: &str, window_secs: u64) -> (u64, f64, u64) {
     }
     let bytes = std::fs::metadata(&log_file).map(|m| m.len()).unwrap_or(0);
     let minutes = started.elapsed().as_secs_f64() / 60.0;
+    let stdout_bytes = journalctl_unit_bytes("ib-sp2776-bench");
     let per_minute = bytes as f64 / minutes;
     let per_day = per_minute * 1440.0;
     println!(
-        "log volume with {miners} miners reconnecting every {reconnect:?} at {level} level: {bytes} bytes over {minutes:.1} minutes = {per_minute:.0} bytes per minute, {per_day:.0} bytes per day"
+        "log volume with {miners} miners reconnecting every {reconnect:?} at {level} level: {bytes} bytes over {minutes:.1} minutes = {per_minute:.0} bytes per minute, {per_day:.0} bytes per day, stdout {stdout_bytes} bytes over the same window"
     );
     for h in handles {
         h.abort();
