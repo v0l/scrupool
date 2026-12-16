@@ -24,7 +24,7 @@ use tokio::sync::watch;
 
 use crate::admin::controls::AdminControls;
 use crate::admin::metrics::PoolMetrics;
-use crate::verify::{mem_available_bytes, verifier_count, VerifierPool};
+use crate::verify::{verifier_count, VerifierPool};
 use crate::config::PoolConfig;
 use crate::ledger::{
     aggregate_rates, aligned_window, downsample_history, history_bucket, miner_block_earnings,
@@ -45,6 +45,60 @@ pub fn template_poll_wait(configured: Duration, last_poll: Duration, failures_in
     backoff.min(TEMPLATE_RETRY_CAP.max(configured))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum LongPoll {
+    #[default]
+    Unknown,
+    Supported,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pace {
+    Immediate,
+    Paced,
+}
+
+#[derive(Debug, Default)]
+struct PollerState {
+    long_poll: LongPoll,
+    known_tip: Option<String>,
+    applied_timeout_ms: Option<u64>,
+    logged_unsupported: bool,
+}
+
+impl PollerState {
+    fn node_may_have_changed(&mut self) {
+        if self.long_poll == LongPoll::Unsupported {
+            self.long_poll = LongPoll::Unknown;
+            self.logged_unsupported = false;
+        }
+    }
+}
+
+struct StepDone {
+    work: Duration,
+    pace: Pace,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum WaitTipError {
+    Unsupported,
+    UnknownTip,
+    Other,
+}
+
+fn classify_wait_tip_error(error: &str) -> WaitTipError {
+    let lower = error.to_ascii_lowercase();
+    if lower.contains("unknown tip_hash") {
+        WaitTipError::UnknownTip
+    } else if lower.contains("unknown rpc method") || lower.contains("unknown method") {
+        WaitTipError::Unsupported
+    } else {
+        WaitTipError::Other
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct BlockTemplateJob {
     pub job_id: String,
@@ -63,6 +117,58 @@ pub struct PublishedJob {
     pub clean_epoch: u64,
 }
 
+const DIFFICULTY_HISTORY_LEN: usize = 8;
+const VARDIFF_MIN_SAMPLES: u64 = 12;
+const VARDIFF_MIN_WINDOW_SECS: f64 = 60.0;
+const VARDIFF_DEADBAND_LOW: f64 = 0.67;
+const VARDIFF_DEADBAND_HIGH: f64 = 1.5;
+
+#[derive(Debug, PartialEq)]
+struct VardiffDecision {
+    new_difficulty: Option<u64>,
+    restart_window: bool,
+}
+
+fn vardiff_decision(
+    current: u64,
+    window_shares: u64,
+    elapsed_secs: f64,
+    target_secs: f64,
+    min_diff: u64,
+) -> VardiffDecision {
+    let keep = VardiffDecision { new_difficulty: None, restart_window: false };
+    if window_shares == 0 {
+        return keep;
+    }
+    let avg_secs = elapsed_secs / window_shares as f64;
+    let fast_flood = window_shares >= 4 && elapsed_secs >= 2.0 && avg_secs < target_secs * 0.35;
+    let enough_samples =
+        window_shares >= VARDIFF_MIN_SAMPLES && elapsed_secs >= VARDIFF_MIN_WINDOW_SECS;
+    let starved = elapsed_secs >= target_secs * 4.0 && avg_secs > target_secs;
+    if !(fast_flood || enough_samples || starved) {
+        return keep;
+    }
+    let max_step = if fast_flood { 8.0 } else { 2.0 };
+    let ratio = (target_secs / avg_secs.max(0.05)).clamp(0.5, max_step);
+    let inside_deadband = ratio > VARDIFF_DEADBAND_LOW && ratio < VARDIFF_DEADBAND_HIGH;
+    if inside_deadband && !fast_flood {
+        return VardiffDecision { new_difficulty: None, restart_window: true };
+    }
+    let next = (((current as f64) * ratio).round() as u64).max(min_diff);
+    VardiffDecision {
+        new_difficulty: (next != current).then_some(next),
+        restart_window: true,
+    }
+}
+const RTT_SAMPLES: usize = 4;
+
+#[derive(Debug, Clone)]
+pub struct RetiredDifficulty {
+    pub difficulty: u64,
+    pub retired_at: Instant,
+    pub learned_at: Option<Instant>,
+}
+
 #[derive(Debug, Clone)]
 pub struct ConnectedWorker {
     pub worker_id: String,
@@ -72,7 +178,8 @@ pub struct ConnectedWorker {
     pub agent: String,
     pub reported_hps: u64,
     pub share_difficulty: u64,
-    pub prev_share_difficulty: u64,
+    pub difficulty_history: VecDeque<RetiredDifficulty>,
+    pub rtt_samples: VecDeque<Duration>,
     pub diff_changed_at: Instant,
     pub round_best_diff: u64,
     pub connected_at: Instant,
@@ -82,6 +189,55 @@ pub struct ConnectedWorker {
 }
 
 impl ConnectedWorker {
+    pub fn set_share_difficulty(&mut self, new_difficulty: u64) {
+        let now = Instant::now();
+        self.difficulty_history.push_back(RetiredDifficulty {
+            difficulty: self.share_difficulty,
+            retired_at: now,
+            learned_at: None,
+        });
+        while self.difficulty_history.len() > DIFFICULTY_HISTORY_LEN {
+            self.difficulty_history.pop_front();
+        }
+        self.share_difficulty = new_difficulty;
+        self.diff_changed_at = now;
+    }
+
+    pub fn note_difficulty_announced(&mut self, difficulty: u64, at: Instant) {
+        if difficulty != self.share_difficulty {
+            return;
+        }
+        for retired in self.difficulty_history.iter_mut().filter(|r| r.learned_at.is_none()) {
+            retired.learned_at = Some(at);
+        }
+    }
+
+    pub fn note_rtt(&mut self, rtt: Duration) {
+        self.rtt_samples.push_back(rtt);
+        while self.rtt_samples.len() > RTT_SAMPLES {
+            self.rtt_samples.pop_front();
+        }
+    }
+
+    pub fn grace_rtt(&self) -> Option<Duration> {
+        self.rtt_samples.iter().copied().max()
+    }
+
+    pub fn difficulties_in_grace(
+        &self,
+        received_at: Instant,
+        rtt_fallback: Duration,
+    ) -> impl Iterator<Item = u64> + '_ {
+        let rtt = self.grace_rtt().unwrap_or(rtt_fallback);
+        self.difficulty_history
+            .iter()
+            .filter(move |r| {
+                r.learned_at
+                    .is_none_or(|learned| received_at.saturating_duration_since(learned) <= rtt)
+            })
+            .map(|r| r.difficulty)
+    }
+
     pub fn nonce_range(&self) -> (u64, u64) {
         let s = (u64::from(self.slot) << 40).max(1u64 << 40);
         let e = s | ((1u64 << 40) - 1);
@@ -707,9 +863,8 @@ impl PoolCoordinator {
         let verifier_capacity = verifier_count(
             config.verify_threads,
             std::thread::available_parallelism().map_or(1, |n| n.get()),
-            mem_available_bytes(),
         );
-        eprintln!("[pool] up to {verifier_capacity} RandomX verifier engines");
+        eprintln!("[pool] up to {verifier_capacity} concurrent RandomX verifications on one shared light cache per seed");
         let controls = AdminControls::load(&ledger, &config)
             .map_err(|e| format!("load admin state: {e}"))?;
         Ok(Arc::new(Self {
@@ -882,7 +1037,8 @@ impl PoolCoordinator {
             agent,
             reported_hps,
             share_difficulty: start_diff,
-            prev_share_difficulty: start_diff,
+            difficulty_history: VecDeque::new(),
+            rtt_samples: VecDeque::new(),
             diff_changed_at: now,
             round_best_diff: 0,
             connected_at: now,
@@ -923,9 +1079,7 @@ impl PoolCoordinator {
                 if ideal.saturating_mul(2) < w.share_difficulty
                     || ideal > w.share_difficulty.saturating_mul(2)
                 {
-                    w.prev_share_difficulty = w.share_difficulty;
-                    w.share_difficulty = ideal;
-                    w.diff_changed_at = Instant::now();
+                    w.set_share_difficulty(ideal);
                     w.window_started = Instant::now();
                     return Some(ideal);
                 }
@@ -1004,6 +1158,18 @@ impl PoolCoordinator {
         self.inner.lock().unwrap().workers.get(worker_id).cloned()
     }
 
+    pub fn note_difficulty_announced(&self, worker_id: &str, difficulty: u64) {
+        if let Some(w) = self.inner.lock().unwrap().workers.get_mut(worker_id) {
+            w.note_difficulty_announced(difficulty, Instant::now());
+        }
+    }
+
+    pub fn note_worker_rtt(&self, worker_id: &str, rtt: Duration) {
+        if let Some(w) = self.inner.lock().unwrap().workers.get_mut(worker_id) {
+            w.note_rtt(rtt);
+        }
+    }
+
     pub fn verifiers(&self) -> &VerifierPool {
         &self.verifiers
     }
@@ -1011,27 +1177,101 @@ impl PoolCoordinator {
     pub async fn run_template_poller(self: Arc<Self>) {
         let configured = self.config.template_poll_interval();
         let mut failures_in_a_row = 0u32;
+        let mut state = PollerState::default();
         loop {
             let started = Instant::now();
-            let polled = self.refresh_template(false).await;
-            failures_in_a_row = if polled.is_ok() { 0 } else { failures_in_a_row.saturating_add(1) };
-            self.record_poll_outcome(&polled, started.elapsed());
-            let wait = template_poll_wait(configured, started.elapsed(), failures_in_a_row);
-            if let Err(e) = polled {
+            let step = self.poll_step(&mut state).await;
+            failures_in_a_row = if step.is_ok() { 0 } else { failures_in_a_row.saturating_add(1) };
+            let (took, pace) = match &step {
+                Ok(done) => (done.work, done.pace),
+                Err(_) => (started.elapsed(), Pace::Paced),
+            };
+            let outcome = step.map(|_| ());
+            self.record_poll_outcome(&outcome, took);
+            if let Err(e) = outcome {
+                state.node_may_have_changed();
                 if e.contains("unauthorized") || e.contains("missing --rpc-cookie") {
                     let _ = self.reload_cookie_fresh();
                 }
                 eprintln!("[scrupool] template poll: {e}");
             }
-            tokio::time::sleep(wait).await;
+            if pace == Pace::Paced || failures_in_a_row > 0 {
+                tokio::time::sleep(template_poll_wait(configured, took, failures_in_a_row)).await;
+            }
         }
     }
 
-    pub async fn refresh_template(&self, force: bool) -> Result<(), String> {
-        let info_val = self.node_rpc_call("info", serde_json::json!({})).await?;
-        let info: ChainInfo =
-            serde_json::from_value(info_val).map_err(|e| format!("bad ChainInfo: {e}"))?;
+    async fn poll_step(&self, state: &mut PollerState) -> Result<StepDone, String> {
+        let Some(tip) = state
+            .known_tip
+            .clone()
+            .filter(|_| state.long_poll != LongPoll::Unsupported)
+        else {
+            return self.info_step(state).await;
+        };
+        let mut params = serde_json::json!({ "tip_hash": tip });
+        if let Some(ms) = state.applied_timeout_ms {
+            params["timeout_ms"] = ms.into();
+        }
+        let reply = match self.node_rpc_call("wait_tip", params).await {
+            Ok(v) => v,
+            Err(e) => {
+                return match classify_wait_tip_error(&e) {
+                    WaitTipError::Unsupported => {
+                        state.long_poll = LongPoll::Unsupported;
+                        if !state.logged_unsupported {
+                            state.logged_unsupported = true;
+                            eprintln!("[scrupool] node has no wait_tip ({e}), falling back to timed info polling");
+                        }
+                        self.info_step(state).await
+                    }
+                    WaitTipError::UnknownTip => {
+                        state.known_tip = None;
+                        self.info_step(state).await
+                    }
+                    WaitTipError::Other => Err(e),
+                };
+            }
+        };
+        let work_started = Instant::now();
+        let info: ChainInfo = serde_json::from_value(reply.clone())
+            .map_err(|e| format!("bad wait_tip reply: {e}"))?;
+        let applied = reply.get("timeout_ms_applied").and_then(|v| v.as_u64());
+        let waited = reply.get("waited_ms").and_then(|v| v.as_u64()).unwrap_or(0);
+        let changed = reply.get("changed").and_then(|v| v.as_bool()).unwrap_or(true);
+        state.long_poll = LongPoll::Supported;
+        state.applied_timeout_ms = applied;
+        self.apply_chain_info(&info, false).await?;
+        state.known_tip = Some(info.tip_hash);
+        let returned_early = !changed && applied.is_some_and(|a| waited < a);
+        Ok(StepDone {
+            work: work_started.elapsed(),
+            pace: if returned_early { Pace::Paced } else { Pace::Immediate },
+        })
+    }
 
+    async fn info_step(&self, state: &mut PollerState) -> Result<StepDone, String> {
+        let started = Instant::now();
+        let info = self.fetch_chain_info().await?;
+        self.apply_chain_info(&info, false).await?;
+        state.known_tip = Some(info.tip_hash);
+        Ok(StepDone {
+            work: started.elapsed(),
+            pace: if state.long_poll == LongPoll::Unsupported { Pace::Paced } else { Pace::Immediate },
+        })
+    }
+
+    async fn fetch_chain_info(&self) -> Result<ChainInfo, String> {
+        let info_val = self.node_rpc_call("info", serde_json::json!({})).await?;
+        serde_json::from_value(info_val).map_err(|e| format!("bad ChainInfo: {e}"))
+    }
+
+    pub async fn refresh_template(&self, force: bool) -> Result<(), String> {
+        let info = self.fetch_chain_info().await?;
+        self.apply_chain_info(&info, force).await
+    }
+
+    async fn apply_chain_info(&self, info: &ChainInfo, force: bool) -> Result<(), String> {
         let (prev_changed, stale_age, need_headers, need_mempool, due_sample) = {
             let mut guard = self.inner.lock().unwrap();
             let reward_gr = if info.block_reward > 0 {
@@ -1270,12 +1510,66 @@ impl PoolCoordinator {
             self.metrics.record_accepted();
         } else {
             self.metrics.record_rejected(outcome.reason.as_deref());
+            let reason = outcome.reason.as_deref().unwrap_or("");
+            if !reason.starts_with("low difficulty share") {
+                let who = self
+                    .worker_state(worker_id)
+                    .map(|w| format!("{}/{}", w.address, w.worker_name))
+                    .unwrap_or_default();
+                eprintln!(
+                    "[pool] share rejected reason=\"{reason}\" worker={who} job_id={job_id} nonce={nonce} share_difficulty={}",
+                    outcome.share_difficulty
+                );
+            }
         }
         if !times.randomx_hash.is_zero() {
             self.metrics
                 .record_verify_latency(times.verify_permit_wait + times.randomx_hash);
         }
         outcome
+    }
+
+    fn reject_low_difficulty(
+        &self,
+        worker: &ConnectedWorker,
+        hash: &Hash32,
+        job_age: Duration,
+        changed_ago: Duration,
+        outside_grace: bool,
+        now_secs: u64,
+    ) -> ShareSubmitOutcome {
+        let reason = if outside_grace {
+            "low difficulty share (outside grace window)"
+        } else {
+            "low difficulty share (above target)"
+        };
+        let previous: Vec<String> = worker
+            .difficulty_history
+            .iter()
+            .map(|r| format!("{}@{}ms", r.difficulty, r.retired_at.elapsed().as_millis()))
+            .collect();
+        eprintln!(
+            "[pool] share rejected reason=\"{reason}\" worker={} address={} share_diff={} worker_diff={} previous_diffs=[{}] ms_since_change={} job_age_ms={} pool_hash={}",
+            worker.worker_name,
+            worker.address,
+            hash_difficulty_approx(hash),
+            worker.share_difficulty,
+            previous.join(","),
+            changed_ago.as_millis(),
+            job_age.as_millis(),
+            hex::encode(&hash[..8]),
+        );
+        let account = self
+            .ledger
+            .record_rejected_share(&worker.address, &worker.worker_name, now_secs)
+            .unwrap_or_default();
+        ShareSubmitOutcome {
+            accepted: false,
+            block_found: false,
+            share_difficulty: worker.share_difficulty,
+            account,
+            reason: Some(reason.into()),
+        }
     }
 
     async fn submit_share_stages(
@@ -1290,7 +1584,7 @@ impl PoolCoordinator {
         let now_secs = now_unix_secs();
 
         // 1. Validate worker, nonce slice, and duplicate nonce against matching job.
-        let (worker, header, seed, block_snapshot, is_superseded) = {
+        let (worker, header, seed, block_snapshot, is_superseded, job_age) = {
             let lock_started = Instant::now();
             let mut guard = self.inner.lock().unwrap();
             times.state_lock_wait = lock_started.elapsed();
@@ -1373,7 +1667,7 @@ impl PoolCoordinator {
 
             let mut hdr = job.block.header.clone();
             hdr.nonce = nonce;
-            (worker_snap, hdr, job.seed, job.block.clone(), is_superseded)
+            (worker_snap, hdr, job.seed, job.block.clone(), is_superseded, job.created_at.elapsed())
         };
 
         // 2. Verify RandomX PoW hash in Light mode behind bounded semaphore.
@@ -1433,39 +1727,30 @@ impl PoolCoordinator {
         };
 
         let hash_val = U256::from_be_bytes(&hash);
+        let changed_ago = worker.diff_changed_at.elapsed();
+        let target_for = |d: u64| effective_share_target(d, header.target_bits).ok();
+        let met = |d: u64| target_for(d).is_some_and(|t| hash_val <= t);
+        let in_grace_credit = worker
+            .difficulties_in_grace(started, self.config.keepalive_interval())
+            .filter(|d| *d < worker.share_difficulty && met(*d))
+            .max();
+        let meets_older = worker
+            .difficulty_history
+            .iter()
+            .any(|r| r.difficulty < worker.share_difficulty && met(r.difficulty));
         let credited_diff = if hash_val <= cur_target {
             worker.share_difficulty
-        } else if worker.diff_changed_at.elapsed() <= Duration::from_secs(10)
-            && worker.prev_share_difficulty < worker.share_difficulty
-        {
-            match effective_share_target(worker.prev_share_difficulty, header.target_bits) {
-                Ok(grace_target) if hash_val <= grace_target => worker.prev_share_difficulty,
-                _ => {
-                    let acct = self
-                        .ledger
-                        .record_rejected_share(&worker.address, &worker.worker_name, now_secs)
-                        .unwrap_or_default();
-                    return ShareSubmitOutcome {
-                        accepted: false,
-                        block_found: false,
-                        share_difficulty: worker.share_difficulty,
-                        account: acct,
-                        reason: Some("low difficulty share (above target)".into()),
-                    };
-                }
-            }
+        } else if let Some(d) = in_grace_credit {
+            d
         } else {
-            let acct = self
-                .ledger
-                .record_rejected_share(&worker.address, &worker.worker_name, now_secs)
-                .unwrap_or_default();
-            return ShareSubmitOutcome {
-                accepted: false,
-                block_found: false,
-                share_difficulty: worker.share_difficulty,
-                account: acct,
-                reason: Some("low difficulty share (above target)".into()),
-            };
+            return self.reject_low_difficulty(
+                &worker,
+                &hash,
+                job_age,
+                changed_ago,
+                meets_older,
+                now_secs,
+            );
         };
 
         let roll_diff = hash_difficulty_approx(&hash);
@@ -1555,21 +1840,17 @@ impl PoolCoordinator {
                 w.round_best_diff = w.round_best_diff.max(roll_diff);
                 w.window_shares += 1;
                 let elapsed = w.window_started.elapsed().as_secs_f64();
-                let avg_secs = elapsed / (w.window_shares as f64);
-                let fast_flood =
-                    w.window_shares >= 4 && elapsed >= 2.0 && avg_secs < target_secs * 0.35;
-                let normal_retarget = (w.window_shares >= 4 && elapsed >= 12.0)
-                    || (w.window_shares >= 1 && elapsed >= target_secs * 2.0);
-                if fast_flood || normal_retarget {
-                    let max_step = if fast_flood { 8.0 } else { 2.0 };
-                    let ratio = (target_secs / avg_secs.max(0.05)).clamp(0.5, max_step);
-                    let updated = ((w.share_difficulty as f64) * ratio).round() as u64;
-                    let new_diff = updated.max(min_d);
-                    if new_diff != w.share_difficulty {
-                        w.prev_share_difficulty = w.share_difficulty;
-                        w.share_difficulty = new_diff;
-                        w.diff_changed_at = Instant::now();
-                    }
+                let decision = vardiff_decision(
+                    w.share_difficulty,
+                    w.window_shares,
+                    elapsed,
+                    target_secs,
+                    min_d,
+                );
+                if let Some(new_diff) = decision.new_difficulty {
+                    w.set_share_difficulty(new_diff);
+                }
+                if decision.restart_window {
                     w.window_shares = 0;
                     w.window_started = Instant::now();
                 }
@@ -2133,6 +2414,40 @@ mod tests {
     use clap::Parser;
 
     #[test]
+    fn vardiff_ignores_normal_share_time_noise() {
+        let target = 20.0;
+        for (shares, secs) in [(12u64, 200.0), (12, 300.0), (15, 300.0), (30, 600.0), (20, 400.0)] {
+            let d = vardiff_decision(1000, shares, secs, target, 4);
+            assert_eq!(d.new_difficulty, None, "{shares} shares in {secs}s");
+        }
+    }
+
+    #[test]
+    fn vardiff_waits_for_enough_shares_before_adjusting() {
+        let d = vardiff_decision(1000, 4, 30.0, 20.0, 4);
+        assert_eq!(d, VardiffDecision { new_difficulty: None, restart_window: false });
+        let d = vardiff_decision(1000, 11, 90.0, 20.0, 4);
+        assert_eq!(d.new_difficulty, None);
+        assert!(!d.restart_window);
+    }
+
+    #[test]
+    fn vardiff_moves_when_rate_is_far_off_target() {
+        let slow = vardiff_decision(1000, 12, 600.0, 20.0, 4);
+        assert_eq!(slow.new_difficulty, Some(500));
+        let fast = vardiff_decision(1000, 12, 120.0, 20.0, 4);
+        assert_eq!(fast.new_difficulty, Some(2000));
+        let flood = vardiff_decision(1000, 8, 8.0, 20.0, 4);
+        assert_eq!(flood.new_difficulty, Some(8000));
+    }
+
+    #[test]
+    fn vardiff_starved_worker_steps_down_and_respects_minimum() {
+        let d = vardiff_decision(6, 1, 100.0, 20.0, 4);
+        assert_eq!(d.new_difficulty, Some(4));
+    }
+
+    #[test]
     fn template_poll_rate_is_bounded_and_backs_off_on_errors() {
         let ms = Duration::from_millis;
         let fast_node = Duration::from_micros(50);
@@ -2147,6 +2462,17 @@ mod tests {
         assert_eq!(template_poll_wait(ms(5000), ms(25), 3), ms(5000));
         let fast_node_cycle = template_poll_wait(ms(0), fast_node, 0) + fast_node;
         assert!(Duration::from_secs(1).as_secs_f64() / fast_node_cycle.as_secs_f64() <= 40.0);
+    }
+
+    #[test]
+    fn wait_tip_errors_are_told_apart() {
+        assert_eq!(classify_wait_tip_error("unknown RPC method: wait_tip"), WaitTipError::Unsupported);
+        assert_eq!(
+            classify_wait_tip_error("unknown tip_hash: no such block header on this node"),
+            WaitTipError::UnknownTip
+        );
+        assert_eq!(classify_wait_tip_error("node is shutting down"), WaitTipError::Other);
+        assert_eq!(classify_wait_tip_error("connect refused"), WaitTipError::Other);
     }
 
     #[test]

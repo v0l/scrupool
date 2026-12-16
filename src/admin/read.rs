@@ -101,7 +101,7 @@ pub fn shares_snapshot(coord: &PoolCoordinator) -> SharesResponse {
         metrics: coord.metrics.snapshot(),
         verify_queue_depth: verifiers.waiting(),
         verifier_engines: verifiers.capacity(),
-        verifier_engines_created: verifiers.engines_created(),
+        verifier_engines_created: verifiers.cache_builds() as usize,
     }
 }
 

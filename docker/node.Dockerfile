@@ -1,6 +1,6 @@
 FROM rust:1-bookworm AS build
 RUN apt-get update && apt-get install -y --no-install-recommends cmake clang && rm -rf /var/lib/apt/lists/*
-ARG SCRUPLE_REV=3a92cb1f1657b0bc10237f4e6d85651565ebb11e
+ARG SCRUPLE_REV=dfd6d91aef9c41b175edddad2f033bd7c819b7d4
 RUN cargo install --locked --git https://github.com/scruple-money/scruple.git --rev ${SCRUPLE_REV} --root /out scruple
 
 FROM debian:bookworm-slim

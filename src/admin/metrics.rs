@@ -12,18 +12,20 @@ pub enum RejectReason {
     StaleJob,
     Duplicate,
     LowDifficulty,
+    LowDifficultyOutsideGrace,
     VerifyError,
     NotRecorded,
     Other,
 }
 
 impl RejectReason {
-    pub const ALL: [RejectReason; 8] = [
+    pub const ALL: [RejectReason; 9] = [
         Self::UnknownWorker,
         Self::NonceOutsideSlice,
         Self::StaleJob,
         Self::Duplicate,
         Self::LowDifficulty,
+        Self::LowDifficultyOutsideGrace,
         Self::VerifyError,
         Self::NotRecorded,
         Self::Other,
@@ -36,6 +38,7 @@ impl RejectReason {
             Self::StaleJob => "stale_job",
             Self::Duplicate => "duplicate",
             Self::LowDifficulty => "low_difficulty",
+            Self::LowDifficultyOutsideGrace => "low_difficulty_outside_grace",
             Self::VerifyError => "verify_error",
             Self::NotRecorded => "not_recorded",
             Self::Other => "other",
@@ -51,6 +54,8 @@ impl RejectReason {
             Self::StaleJob
         } else if reason.starts_with("duplicate share") {
             Self::Duplicate
+        } else if reason.starts_with("low difficulty share (outside grace") {
+            Self::LowDifficultyOutsideGrace
         } else if reason.starts_with("low difficulty") {
             Self::LowDifficulty
         } else if reason.starts_with("RandomX verify error") || reason.starts_with("verify task") {

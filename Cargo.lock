@@ -1062,7 +1062,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 [[package]]
 name = "scruple"
 version = "0.0.7"
-source = "git+https://github.com/scruple-money/scruple.git?rev=3a92cb1f1657b0bc10237f4e6d85651565ebb11e#3a92cb1f1657b0bc10237f4e6d85651565ebb11e"
+source = "git+https://github.com/scruple-money/scruple.git?rev=dfd6d91aef9c41b175edddad2f033bd7c819b7d4#dfd6d91aef9c41b175edddad2f033bd7c819b7d4"
 dependencies = [
  "argon2",
  "bip39",
@@ -1070,6 +1070,7 @@ dependencies = [
  "chacha20poly1305",
  "clap",
  "hex",
+ "libc",
  "rand 0.8.8",
  "rand_chacha 0.3.1",
  "randomx-rs",
@@ -1083,6 +1084,7 @@ dependencies = [
  "sqisign-verify",
  "thiserror 2.0.21",
  "tungstenite 0.24.0",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 

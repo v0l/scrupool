@@ -422,6 +422,7 @@ async fn handle_worker_socket(
                     if let Err(end) = send_json_live(&mut ws, &mut watch, &msg).await {
                         break end;
                     }
+                    coord.note_difficulty_announced(&worker_id, cur_w.share_difficulty);
                 }
             }
             incoming = ws.recv() => {
@@ -457,15 +458,24 @@ async fn handle_worker_socket(
                                         if let Err(end) = send_json_live(&mut ws, &mut watch, &jmsg).await {
                                             break end;
                                         }
+                                        coord.note_difficulty_announced(&worker_id, new_diff);
                                     }
                                 }
                             }
-                            PoolClientMsg::Submit { req_id, job_id, nonce, hash_hex: _, reported_hps } => {
+                            PoolClientMsg::Submit { req_id, job_id, nonce, hash_hex, reported_hps } => {
                                 let verify = coord.handle_submit_share(&worker_id, &job_id, nonce, reported_hps);
                                 let out = match keep_alive_while(&mut ws, &mut watch, &mut keepalive, &mut ping_sent_at, verify).await {
                                     Ok(out) => out,
                                     Err(end) => break end,
                                 };
+                                if !out.accepted && out.reason.as_deref().is_some_and(|r| r.starts_with("low difficulty share")) {
+                                    let claimed = hex::decode(&hash_hex)
+                                        .ok()
+                                        .and_then(|b| <[u8; 32]>::try_from(b).ok())
+                                        .map(|h| scruple::pow::hash_difficulty_approx(&h));
+                                    eprintln!("[pool] low difficulty share job_id={job_id} nonce={nonce} miner_claimed_hash={} miner_claimed_difficulty={claimed:?}", &hash_hex[..hash_hex.len().min(16)]);
+                                }
+                                let out_difficulty = out.share_difficulty;
                                 let ack = PoolServerMsg::ShareAck {
                                     req_id,
                                     accepted: out.accepted,
@@ -480,6 +490,7 @@ async fn handle_worker_socket(
                                 if let Err(end) = send_json_live(&mut ws, &mut watch, &ack).await {
                                     break end;
                                 }
+                                coord.note_difficulty_announced(&worker_id, out_difficulty);
                             }
                         }
                     }
@@ -490,7 +501,9 @@ async fn handle_worker_socket(
                     }
                     Some(Ok(Message::Pong(_))) => {
                         if let Some(sent) = ping_sent_at.take() {
-                            watch.app_round_trip(sent.elapsed());
+                            let rtt = sent.elapsed();
+                            watch.app_round_trip(rtt);
+                            coord.note_worker_rtt(&worker_id, rtt);
                         }
                     }
                     Some(Ok(Message::Close(_))) | None => break SessionEnd::PeerClosed,

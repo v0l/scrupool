@@ -54,7 +54,11 @@ pub struct FakeNodeState {
     pub submitted_at: Vec<Instant>,
     pub last_template_at: Option<Instant>,
     pub accept_blocks: bool,
-    pub on_submit: Option<Box<dyn Fn() + Send>>,
+    pub wait_tip_supported: bool,
+    pub wait_tip_calls: u64,
+    pub wait_tip_timeout_ms: u64,
+    pub forget_tip_once: bool,
+    pub fail_next_calls: u32,    pub on_submit: Option<Box<dyn Fn() + Send>>,
 }
 
 pub struct FakeNode {
@@ -80,6 +84,11 @@ impl FakeNode {
             submitted_at: Vec::new(),
             last_template_at: None,
             accept_blocks: true,
+            wait_tip_supported: true,
+            wait_tip_calls: 0,
+            wait_tip_timeout_ms: 300,
+            forget_tip_once: false,
+            fail_next_calls: 0,
             on_submit: None,
         }));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -125,6 +134,22 @@ impl FakeNode {
     pub fn info_calls(&self) -> u64 {
         self.state.lock().unwrap().info_calls
     }
+
+    pub fn wait_tip_calls(&self) -> u64 {
+        self.state.lock().unwrap().wait_tip_calls
+    }
+
+    pub fn fail_next_calls(&self, n: u32) {
+        self.state.lock().unwrap().fail_next_calls = n;
+    }
+
+    pub fn forget_tip_once(&self) {
+        self.state.lock().unwrap().forget_tip_once = true;
+    }
+
+    pub fn set_wait_tip_supported(&self, supported: bool) {
+        self.state.lock().unwrap().wait_tip_supported = supported;
+    }
 }
 
 fn rand_u64() -> u64 {
@@ -165,8 +190,24 @@ async fn serve_one(
     let req: serde_json::Value =
         serde_json::from_slice(&buf[head_end..head_end + content_len]).unwrap_or_default();
     let method = req["method"].as_str().unwrap_or("").to_owned();
-    let result = respond(&method, &req["params"], &st, &served);
-    let body = serde_json::json!({ "ok": true, "result": result }).to_string();
+    let mut fail_now = {
+        let mut s = st.lock().unwrap();
+        let fail = s.fail_next_calls > 0;
+        s.fail_next_calls = s.fail_next_calls.saturating_sub(1);
+        fail
+    };
+    let reply = if std::mem::take(&mut fail_now) {
+        Err("injected node failure".to_owned())
+    } else if method == "wait_tip" {
+        answer_wait_tip(&req["params"], &st, &served).await
+    } else {
+        Ok(respond(&method, &req["params"], &st, &served))
+    };
+    let body = match reply {
+        Ok(result) => serde_json::json!({ "ok": true, "result": result }),
+        Err(error) => serde_json::json!({ "ok": false, "error": error }),
+    }
+    .to_string();
     let http = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         body.len(),
@@ -175,6 +216,48 @@ async fn serve_one(
     sock.write_all(http.as_bytes()).await?;
     sock.shutdown().await?;
     Ok(())
+}
+
+async fn answer_wait_tip(
+    params: &serde_json::Value,
+    st: &Arc<Mutex<FakeNodeState>>,
+    served: &Arc<Notify>,
+) -> Result<serde_json::Value, String> {
+    let known = params["tip_hash"].as_str().unwrap_or("").to_owned();
+    let (timeout_ms, supported, forgotten) = {
+        let mut s = st.lock().unwrap();
+        if s.wait_tip_supported {
+            s.wait_tip_calls += 1;
+        }
+        let applied = params["timeout_ms"]
+            .as_u64()
+            .unwrap_or(s.wait_tip_timeout_ms)
+            .min(s.wait_tip_timeout_ms);
+        let forgotten = std::mem::take(&mut s.forget_tip_once);
+        (applied, s.wait_tip_supported, forgotten)
+    };
+    if !supported {
+        return Err("unknown RPC method: wait_tip".into());
+    }
+    if forgotten {
+        return Err("unknown tip_hash: no such block header on this node".into());
+    }
+    let started = Instant::now();
+    loop {
+        let current = hex::encode(st.lock().unwrap().tip);
+        if current != known || started.elapsed() >= Duration::from_millis(timeout_ms) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_micros(200)).await;
+    }
+    let mut value = respond("info", &serde_json::Value::Null, st, served);
+    st.lock().unwrap().info_calls -= 1;
+    let changed = value["tip_hash"].as_str() != Some(known.as_str());
+    value["changed"] = changed.into();
+    value["timeout_ms_applied"] = timeout_ms.into();
+    value["timeout_clamped"] = false.into();
+    value["waited_ms"] = (started.elapsed().as_millis() as u64).into();
+    Ok(value)
 }
 
 fn respond(

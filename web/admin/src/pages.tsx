@@ -46,7 +46,7 @@ export function OverviewPage({ auto }: { auto: number | null }) {
             <div class="vitals tight">
               <Vital label="Accepted, last minute" value={d.shares.accepted_last_minute} />
               <Vital label="Rejected since start" value={d.shares.metrics.rejected} detail={`${formatPercent(d.shares.metrics.stale_rate)} stale`} state={d.shares.metrics.stale_rate > 0.1 ? 'warn' : 'ok'} />
-              <Vital label="Verify queue" value={d.shares.verify_queue_depth} detail={`${d.shares.verifier_engines_created} of ${d.shares.verifier_engines} engines built`} state={d.shares.verify_queue_depth > d.shares.verifier_engines * 2 ? 'warn' : 'ok'} />
+              <Vital label="Verify queue" value={d.shares.verify_queue_depth} detail={`${d.shares.verifier_engines_created} light caches built, ${d.shares.verifier_engines} verifications at once`} state={d.shares.verify_queue_depth > d.shares.verifier_engines * 2 ? 'warn' : 'ok'} />
               <Vital
                 label="Verify latency p50, p95"
                 value={formatMicros(d.shares.metrics.verify_latency.p50_micros)}
