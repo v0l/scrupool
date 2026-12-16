@@ -116,12 +116,10 @@ pub struct PoolConfig {
     )]
     pub payout_cooldown_secs: u64,
 
-    /// Seconds between WebSocket pings the pool sends to each worker (at least 1, at most 60)
     #[arg(long, env = "SCRUPLE_POOL_KEEPALIVE_SECS", default_value_t = 15)]
     pub keepalive_secs: u64,
 
-    /// Whole keepalive periods with no byte moving in either direction before a worker is dropped (at least 2)
-    #[arg(long, env = "SCRUPLE_POOL_MISSED_KEEPALIVES", default_value_t = 4)]
+    #[arg(long, env = "SCRUPLE_POOL_MISSED_KEEPALIVES", default_value_t = 6)]
     pub missed_keepalives: u32,
 
     /// Wallet passphrase for `<data-dir>/pool-wallet.json` (prefer env `SCRUPLE_POOL_WALLET_PASSPHRASE` or unencrypted 0600 key inside private volume)
@@ -173,16 +171,22 @@ impl PoolConfig {
         self
     }
 
-    pub fn keepalive_interval(&self) -> Duration {
-        Duration::from_secs(self.keepalive_secs.clamp(1, 60))
+    pub fn validate(&self) -> Result<(), String> {
+        if self.keepalive_secs == 0 {
+            return Err("--keepalive-secs must be at least 1, zero would ping in a tight loop".into());
+        }
+        if self.missed_keepalives == 0 {
+            return Err("--missed-keepalives must be at least 1, zero would drop a worker before its first keepalive is due".into());
+        }
+        Ok(())
     }
 
-    pub fn missed_keepalives(&self) -> u32 {
-        self.missed_keepalives.max(2)
+    pub fn keepalive_interval(&self) -> Duration {
+        Duration::from_secs(self.keepalive_secs)
     }
 
     pub fn worker_idle_floor(&self) -> Duration {
-        crate::liveness::idle_limit(self.keepalive_interval(), self.missed_keepalives(), Duration::ZERO)
+        crate::liveness::idle_limit(self.keepalive_interval(), self.missed_keepalives, Duration::ZERO)
     }
 
     pub fn pplns_window_work(&self, expected_block_work: u64) -> u64 {
@@ -199,5 +203,41 @@ impl PoolConfig {
 
     pub fn payout_cooldown(&self) -> Duration {
         Duration::from_secs(self.payout_cooldown_secs.min(3600))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    fn parse(extra: &[&str]) -> PoolConfig {
+        let mut args = vec!["scrupool"];
+        args.extend_from_slice(extra);
+        PoolConfig::parse_from(args)
+    }
+
+    #[test]
+    fn defaults_keep_the_old_ninety_second_limit() {
+        let c = parse(&[]);
+        assert!(c.validate().is_ok());
+        assert_eq!(c.keepalive_interval(), Duration::from_secs(15));
+        assert_eq!(c.worker_idle_floor(), Duration::from_secs(90));
+    }
+
+    #[test]
+    fn zero_keepalive_or_zero_missed_is_a_validation_error_not_a_clamp() {
+        let zero_keepalive = parse(&["--keepalive-secs", "0"]);
+        assert!(zero_keepalive.validate().unwrap_err().contains("--keepalive-secs"));
+        let zero_missed = parse(&["--missed-keepalives", "0"]);
+        assert!(zero_missed.validate().unwrap_err().contains("--missed-keepalives"));
+    }
+
+    #[test]
+    fn large_values_are_taken_as_given() {
+        let c = parse(&["--keepalive-secs", "300", "--missed-keepalives", "1"]);
+        assert!(c.validate().is_ok());
+        assert_eq!(c.keepalive_interval(), Duration::from_secs(300));
+        assert_eq!(c.worker_idle_floor(), Duration::from_secs(300));
     }
 }

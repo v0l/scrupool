@@ -243,9 +243,9 @@ struct Moved {
     kernel_acked: u64,
 }
 
-pub fn idle_limit(keepalive: Duration, missed_keepalives: u32, round_trip: Duration) -> Duration {
-    keepalive
-        .saturating_mul(missed_keepalives.max(1))
+pub fn idle_limit(cadence: Duration, missed_keepalives: u32, round_trip: Duration) -> Duration {
+    cadence
+        .saturating_mul(missed_keepalives)
         .saturating_add(round_trip)
 }
 
@@ -340,7 +340,7 @@ impl LinkWatch {
     }
 
     pub fn check_every(&self) -> Duration {
-        (self.keepalive / 4).clamp(Duration::from_millis(50), Duration::from_secs(1))
+        self.keepalive / 4
     }
 
     pub async fn guard<F: std::future::Future>(&mut self, fut: F) -> Option<F::Output> {
@@ -433,16 +433,29 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    pub const IDLE_LIMIT_VECTORS: [(u64, u32, u64, u64); 7] = [
+        (15_000, 6, 0, 90_000),
+        (15_000, 3, 0, 45_000),
+        (15_000, 4, 250, 60_250),
+        (2_000, 1, 0, 2_000),
+        (60_000, 2, 1_500, 121_500),
+        (500, 10, 40, 5_040),
+        (1, 0, 7, 7),
+    ];
+
     #[test]
     fn limit_is_whole_missed_keepalives_plus_round_trip() {
-        assert_eq!(
-            idle_limit(Duration::from_secs(15), 4, Duration::from_millis(250)),
-            Duration::from_millis(60_250)
-        );
-        assert_eq!(
-            idle_limit(Duration::from_secs(2), 0, Duration::ZERO),
-            Duration::from_secs(2)
-        );
+        for (cadence_ms, missed, rtt_ms, expected_ms) in IDLE_LIMIT_VECTORS {
+            assert_eq!(
+                idle_limit(
+                    Duration::from_millis(cadence_ms),
+                    missed,
+                    Duration::from_millis(rtt_ms)
+                ),
+                Duration::from_millis(expected_ms),
+                "cadence {cadence_ms} ms, missed {missed}, rtt {rtt_ms} ms"
+            );
+        }
     }
 
     #[test]

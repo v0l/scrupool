@@ -257,7 +257,7 @@ What is left before the submit is the RandomX light hash (about 24 ms). The fina
 
 With 1000 miners connected, the test process (pool and all fake miners together) grew by 265 kB per miner, so the pool side is at most that. Each miner is one tokio task and one socket. Accept to first job is 0.08 to 0.11 ms p50 at 1, 100 and 1000 connected, and a reconnect costs the same, so a dropped connection costs a miner about one round trip plus its own reconnect backoff.
 
-The pool pings every `--keepalive-secs` (15 s) and drops a miner only when no byte moved in either direction for `--missed-keepalives` (4) keepalive periods plus the measured round trip, so 60 s plus the RTT by default. The period is the longer of the pool's keepalive and the miner's own ping gap, so a miner that pings less often is given more time. `tests/link_liveness.rs` covers a link trickling one byte every 80 ms, a share verify stalled for three limits and a peer whose packets are dropped.
+The pool pings every `--keepalive-secs` (15 s) and drops a miner only when no byte moved in either direction for `--missed-keepalives` (6) keepalive periods plus the measured round trip, so 90 s plus the RTT by default, the same limit `--worker-idle-secs` gave before. The period is the longer of the pool's keepalive and the miner's own ping gap, so a miner that pings less often is given more time. `tests/link_liveness.rs` covers a link trickling one byte every 80 ms, a share verify stalled for three limits and a peer whose packets are dropped.
 
 ### Ledger durability stays immediate
 

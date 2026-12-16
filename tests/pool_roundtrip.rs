@@ -93,7 +93,7 @@ async fn end_to_end_pool_mining_maturity_and_fee_batch_payout() {
         trusted_proxies: Vec::new(),
         verify_threads: 0,
         keepalive_secs: 15,
-        missed_keepalives: 4,
+        missed_keepalives: 6,
         wallet_passphrase: None,
         expose_public_miners: false,
         admin_pubkeys: Vec::new(),

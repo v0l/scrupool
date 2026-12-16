@@ -113,7 +113,7 @@ impl Harness {
             trusted_proxies: Vec::new(),
         verify_threads: 0,
             keepalive_secs: 15,
-        missed_keepalives: 4,
+        missed_keepalives: 6,
             wallet_passphrase: None,
             expose_public_miners: false,
             admin_pubkeys: Vec::new(),

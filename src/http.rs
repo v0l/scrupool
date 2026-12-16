@@ -270,7 +270,7 @@ async fn handle_worker_socket(
         link,
         path,
         coord.config.keepalive_interval(),
-        coord.config.missed_keepalives(),
+        coord.config.missed_keepalives,
     );
 
     // Wait up to 10s for initial `Hello`.

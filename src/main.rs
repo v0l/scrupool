@@ -24,6 +24,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let config = PoolConfig::parse();
+    config.validate()?;
     let listen_addr: SocketAddr = config.listen.parse()?;
     let poll_interval = config.template_poll_interval();
     let payout_interval = config.payout_interval();
