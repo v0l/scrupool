@@ -878,13 +878,16 @@ async fn measure_log_volume_for(level: String) {
 
 fn journalctl_unit_bytes(unit: &str) -> u64 {
     let Ok(output) = std::process::Command::new("journalctl")
-        .args(["--user", "-u", unit, "--no-pager", "-o", "cat"])
+        .args(["--user", "-u", unit, "--no-pager", "-o", "short-iso", "-n", "0"])
         .output()
     else {
         return 0;
     };
     let text = String::from_utf8_lossy(&output.stdout);
-    text.lines().map(|l| l.len() as u64 + 1).sum()
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.len() as u64 + 1)
+        .sum()
 }
 
 pub async fn churn_bench(level: &str, window_secs: u64) -> (u64, f64, u64) {
@@ -932,8 +935,16 @@ pub async fn churn_bench(level: &str, window_secs: u64) -> (u64, f64, u64) {
         }
     }
     let bytes = std::fs::metadata(&log_file).map(|m| m.len()).unwrap_or(0);
+    for entry in std::fs::read_dir(&log_dir).flatten() {
+        let p = entry.path();
+        println!(
+            "log dir entry {} is {} bytes",
+            p.display(),
+            std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0)
+        );
+    }
     let minutes = started.elapsed().as_secs_f64() / 60.0;
-    let stdout_bytes = journalctl_unit_bytes("ib-sp2776-bench2");
+    let stdout_bytes = journalctl_unit_bytes("ib-sp2776-churnspread");
     let per_minute = (bytes + stdout_bytes) as f64 / minutes;
     let per_day = per_minute * 1440.0;
     println!(
