@@ -892,23 +892,27 @@ pub async fn churn_bench(level: &str, window_secs: u64) -> (u64, f64, u64) {
     let reconnect = Duration::from_secs(10);
     let address = devnet_address();
     let counters: Arc<Vec<AtomicU64>> = Arc::new((0..miners).map(|_| AtomicU64::new(0)).collect());
-    let mut handles = Vec::new();
-    for i in 0..miners {
-        let addr = pool.addr;
-        let worker = format!("churn{i}");
-        let address = address.clone();
-        let counter = &counters[i];
-        handles.push(tokio::spawn(async move {
-            loop {
-                let (mut miner, _) = FakeMiner::connect(addr, &address, &worker).await;
-                let _job = miner.next_job().await;
-                tokio::time::sleep(reconnect).await;
-                drop(miner);
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                counter.fetch_add(1, Ordering::Relaxed);
-            }
-        }));
-    }
+    let handles: Vec<tokio::task::JoinHandle<()>> = {
+        let mut handles = Vec::new();
+        for i in 0..miners {
+            let addr = pool.addr;
+            let worker = format!("churn{i}");
+            let address = address.clone();
+            let counter = Arc::clone(&counters);
+            let index = i;
+            handles.push(tokio::spawn(async move {
+                loop {
+                    let (mut miner, _) = FakeMiner::connect(addr, &address, &worker).await;
+                    let _job = miner.next_job().await;
+                    tokio::time::sleep(reconnect).await;
+                    drop(miner);
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    counter[index].fetch_add(1, Ordering::Relaxed);
+                }
+            }));
+        }
+        handles
+    };
 
     let started = Instant::now();
     let window = Duration::from_secs(window_secs);
