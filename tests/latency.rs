@@ -897,7 +897,7 @@ pub async fn churn_bench(level: &str, window_secs: u64) -> (u64, f64, u64) {
         let addr = pool.addr;
         let worker = format!("churn{i}");
         let address = address.clone();
-        let counter = Arc::clone(&counters[i]);
+        let counter = &counters[i];
         handles.push(tokio::spawn(async move {
             loop {
                 let (mut miner, _) = FakeMiner::connect(addr, &address, &worker).await;
