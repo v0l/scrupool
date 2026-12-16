@@ -889,7 +889,7 @@ fn journalctl_unit_bytes(unit: &str) -> u64 {
         .sum()
 }
 
-(level: &str, window_secs: u64) -> (u64, f64, u64) {
+pub async fn churn_bench(level: &str, window_secs: u64) -> (u64, f64, u64) {
     let node = FakeNode::start(HARD_BITS).await;
     let dir = temp_dir("lat_churn");
     let log_dir = dir.join("logs");
