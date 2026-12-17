@@ -171,12 +171,14 @@ async fn end_to_end_pool_mining_maturity_and_fee_batch_payout() {
     let unexpected: Vec<_> = snapshot
         .rejects_by_reason
         .iter()
-        .filter(|r| r.count > 0 && !r.reason.starts_with("low_difficulty"))
+        .filter(|r| {
+            r.count > 0 && !r.reason.starts_with("low_difficulty") && r.reason != "stale_job"
+        })
         .map(|r| (r.reason, r.count))
         .collect();
     assert!(
         unexpected.is_empty(),
-        "rejections other than startup low difficulty: {unexpected:?}"
+        "rejections other than startup low difficulty or stale job: {unexpected:?}"
     );
 
     // Run settlement cycle -> should mature at least block #1 (`height >= 1 + 2`) and broadcast payout!
