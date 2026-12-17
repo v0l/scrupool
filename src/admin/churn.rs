@@ -79,8 +79,8 @@ impl ChurnTracker {
         entry.connections += connections;
         entry.read_errors += read_errors;
         entry.last_unix = now;
-        let crossed = !entry.flagged
-            && (entry.connections > self.limit || entry.read_errors > self.limit);
+        let crossed =
+            !entry.flagged && (entry.connections > self.limit || entry.read_errors > self.limit);
         if crossed {
             entry.flagged = true;
             tracing::warn!(
@@ -127,7 +127,11 @@ impl ChurnTracker {
                 .then(a.address.cmp(&b.address))
         });
         top.truncate(rows_max);
-        ChurnSnapshot { limit: self.limit, window_secs: self.window_secs, top }
+        ChurnSnapshot {
+            limit: self.limit,
+            window_secs: self.window_secs,
+            top,
+        }
     }
 }
 
@@ -138,11 +142,21 @@ mod tests {
     #[test]
     fn crossing_the_limit_flags_once_per_window() {
         let t = ChurnTracker::new(3, 100);
-        let flags: Vec<bool> = (0..8).map(|i| t.record_connection("1.2.3.4", 10 + i)).collect();
+        let flags: Vec<bool> = (0..8)
+            .map(|i| t.record_connection("1.2.3.4", 10 + i))
+            .collect();
         assert_eq!(flags.iter().filter(|f| **f).count(), 1);
         assert!(flags[3]);
         let row = &t.snapshot(20, 10).top[0];
-        assert_eq!((row.connections, row.first_unix, row.last_unix, row.over_limit), (8, 10, 17, true));
+        assert_eq!(
+            (
+                row.connections,
+                row.first_unix,
+                row.last_unix,
+                row.over_limit
+            ),
+            (8, 10, 17, true)
+        );
     }
 
     #[test]

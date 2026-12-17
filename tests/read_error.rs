@@ -89,6 +89,12 @@ async fn raw_session(pool: &Pool, address: &str, worker: &str) -> TcpStream {
     tcp
 }
 
+#[allow(deprecated)]
+fn reset(tcp: TcpStream) {
+    tcp.set_linger(Some(Duration::ZERO)).unwrap();
+    drop(tcp);
+}
+
 async fn wait_for_read_error(pool: &Pool) {
     for _ in 0..200 {
         let total: u64 = pool
@@ -137,7 +143,9 @@ async fn an_unmasked_frame_is_logged_and_counted_as_a_protocol_error() {
     let _serial = SERIAL.lock().await;
     let (_node, pool) = pool_for("read_error_protocol").await;
     let mut tcp = raw_session(&pool, &devnet_address(), "badframe").await;
-    tcp.write_all(&[0x81, 0x05, b's', b'e', b'c', b'r', b'e']).await.unwrap();
+    tcp.write_all(&[0x81, 0x05, b's', b'e', b'c', b'r', b'e'])
+        .await
+        .unwrap();
     wait_for_read_error(&pool).await;
 
     assert_eq!(kind_count(&pool, "protocol"), 1);
@@ -146,7 +154,10 @@ async fn an_unmasked_frame_is_logged_and_counted_as_a_protocol_error() {
         .find(|l| l.contains("worker disconnected") && l.contains("read_error"))
         .expect("disconnect line")
         .to_owned();
-    assert!(disconnect.contains("error_kind=\"protocol\""), "{disconnect}");
+    assert!(
+        disconnect.contains("error_kind=\"protocol\""),
+        "{disconnect}"
+    );
     assert!(disconnect.contains("error=\""), "{disconnect}");
     assert!(!disconnect.contains("secre"), "{disconnect}");
 }
@@ -156,8 +167,7 @@ async fn a_reset_after_the_handshake_is_logged_and_counted_as_io_reset() {
     let _serial = SERIAL.lock().await;
     let (_node, pool) = pool_for("read_error_reset").await;
     let tcp = raw_session(&pool, &devnet_address(), "reset").await;
-    tcp.set_linger(Some(Duration::ZERO)).unwrap();
-    drop(tcp);
+    reset(tcp);
     wait_for_read_error(&pool).await;
 
     assert_eq!(kind_count(&pool, "io_reset"), 1);
@@ -166,7 +176,10 @@ async fn a_reset_after_the_handshake_is_logged_and_counted_as_io_reset() {
         .find(|l| l.contains("worker disconnected") && l.contains("read_error"))
         .expect("disconnect line")
         .to_owned();
-    assert!(disconnect.contains("error_kind=\"io_reset\""), "{disconnect}");
+    assert!(
+        disconnect.contains("error_kind=\"io_reset\""),
+        "{disconnect}"
+    );
     assert!(disconnect.contains("error="), "{disconnect}");
 }
 
@@ -177,12 +190,20 @@ async fn address_churn_is_logged_once_and_listed() {
     let limit = pool.coord.churn.snapshot(0, 1).limit;
     for i in 0..(limit + 3) {
         let tcp = raw_session(&pool, &devnet_address(), &format!("w{i}")).await;
-        tcp.set_linger(Some(Duration::ZERO)).unwrap();
-        drop(tcp);
+        reset(tcp);
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     for _ in 0..200 {
-        if pool.coord.metrics.snapshot().read_errors_by_kind.iter().map(|r| r.count).sum::<u64>() >= limit + 3 {
+        if pool
+            .coord
+            .metrics
+            .snapshot()
+            .read_errors_by_kind
+            .iter()
+            .map(|r| r.count)
+            .sum::<u64>()
+            >= limit + 3
+        {
             break;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
