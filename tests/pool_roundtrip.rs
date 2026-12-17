@@ -167,10 +167,18 @@ async fn end_to_end_pool_mining_maturity_and_fee_batch_payout() {
     }
     let miner_acct = coord.ledger.get_miner(&miner_addr).unwrap().unwrap();
     assert!(miner_acct.accepted_shares >= 3);
+    let snapshot = coord.metrics.snapshot();
+    let unexpected: Vec<_> = snapshot
+        .rejects_by_reason
+        .iter()
+        .filter(|r| {
+            r.count > 0 && !r.reason.starts_with("low_difficulty") && r.reason != "stale_job"
+        })
+        .map(|r| (r.reason, r.count))
+        .collect();
     assert!(
-        miner_acct.rejected_shares <= 2,
-        "unexpected startup rejections: {}",
-        miner_acct.rejected_shares
+        unexpected.is_empty(),
+        "rejections other than startup low difficulty or stale job: {unexpected:?}"
     );
 
     // Run settlement cycle -> should mature at least block #1 (`height >= 1 + 2`) and broadcast payout!
