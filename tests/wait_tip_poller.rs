@@ -106,6 +106,10 @@ async fn an_unknown_tip_hash_rereads_info_and_keeps_long_polling() {
     let calls_after_reset = node.wait_tip_calls();
     let took = job_after_tip_change(&pool, &node, Duration::from_millis(250)).await;
     assert!(took.is_some());
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while node.wait_tip_calls() <= calls_after_reset && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     assert!(node.wait_tip_calls() > calls_after_reset);
     let last_error = pool.coord.node_and_template_pulse().last_poll_error;
     assert!(last_error.is_none(), "{last_error:?}");
