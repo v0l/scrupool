@@ -66,8 +66,7 @@ async fn websocket_miner_gets_grace_for_one_measured_round_trip_after_learning_t
     .expect("pool never measured a ping round trip");
     let measured = pool.coord.worker_state(&miner.worker_id).unwrap().grace_rtt().unwrap();
     println!("measured ping round trip on loopback: {measured:?}");
-    let rtt = Duration::from_millis(1500);
-    pool.coord.note_worker_rtt(&miner.worker_id, rtt);
+    pool.coord.note_worker_rtt(&miner.worker_id, Duration::from_secs(3600));
 
     for hps in [1u64, 20] {
         send_msg(&mut miner.ws, &PoolClientMsg::Ping { ts: 0, reported_hps: hps }).await;
@@ -79,9 +78,12 @@ async fn websocket_miner_gets_grace_for_one_measured_round_trip_after_learning_t
     let job_id = job.job_id.clone();
     let inside = miner.submit(1, &job_id, nonces.below_first_step[0]).await;
     let inside_older = miner.submit(2, &job_id, nonces.between_steps[0]).await;
-    tokio::time::sleep(rtt + Duration::from_millis(50)).await;
+    let tiny = Duration::from_nanos(1);
+    for _ in 0..4 {
+        pool.coord.note_worker_rtt(&miner.worker_id, tiny);
+    }
+    assert_eq!(pool.coord.worker_state(&miner.worker_id).unwrap().grace_rtt(), Some(tiny));
     let outside = miner.submit(3, &job_id, nonces.between_steps[1]).await;
-    println!("measured ping round trip: {rtt:?}");
     let accepted = |m: &scruple::pool::PoolServerMsg| matches!(m, scruple::pool::PoolServerMsg::ShareAck { accepted: true, .. });
     for (label, ack) in [("older step 1, right after job", &inside), ("older step 20, right after job", &inside_older), ("older step 20, one round trip later", &outside)] {
         println!("{label:<40} accepted={}", accepted(ack));
