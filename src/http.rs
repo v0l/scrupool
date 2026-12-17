@@ -15,7 +15,7 @@ use crate::coordinator::{
     canonicalize_pool_address, now_unix_secs, BlockTemplateJob, PoolCoordinator,
 };
 use crate::liveness::{
-    peer_addr, CountingListener, LinkCounters, LinkWatch, PeerConn, PeerPath, SessionEnd,
+    peer_addr, CountingListener, LinkCounters, LinkWatch, PeerConn, PeerPath, ReadFailure, SessionEnd,
 };
 use crate::web::{serve_spa, SiteInfo, WebState};
 
@@ -266,6 +266,7 @@ async fn handle_worker_socket(
         }
     }
     let _ip_guard = IpGuard(Arc::clone(&coord), ip.clone());
+    coord.churn.record_connection(&ip, now_unix_secs());
     let mut watch = LinkWatch::new(
         link,
         path,
@@ -428,6 +429,7 @@ async fn handle_worker_socket(
     let mut ping_sent_at: Option<tokio::time::Instant> = None;
     let mut last_peer_ping: Option<tokio::time::Instant> = None;
 
+    let mut read_failure: Option<ReadFailure> = None;
     let end = loop {
         tokio::select! {
             _ = liveness_check.tick() => {
@@ -545,17 +547,26 @@ async fn handle_worker_socket(
                         }
                     }
                     Some(Ok(Message::Close(_))) | None => break SessionEnd::PeerClosed,
-                    Some(Err(_)) => break SessionEnd::ReadError,
+                    Some(Err(err)) => {
+                        read_failure = Some(ReadFailure::from_error(&err));
+                        break SessionEnd::ReadError;
+                    }
                     Some(Ok(_)) => {}
                 }
             }
         }
     };
     coord.metrics.record_disconnect(end);
+    if let Some(failure) = &read_failure {
+        coord.metrics.record_read_error(failure.kind);
+        coord.churn.record_read_error(&ip, now_unix_secs());
+    }
     tracing::warn!(
         worker_id = %worker_id,
         ip = %ip,
         end = %end.label(),
+        error_kind = read_failure.as_ref().map_or("", |f| f.kind.label()),
+        error = read_failure.as_ref().map_or("", |f| f.text.as_str()),
         bytes_in = watch.report().bytes_in,
         bytes_out = watch.report().bytes_out,
         since_last_byte_s = watch.report().since_last_byte.as_secs_f64(),

@@ -415,6 +415,99 @@ impl SessionEnd {
     }
 }
 
+pub const READ_ERROR_TEXT_MAX_CHARS: usize = 160;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadErrorKind {
+    Protocol,
+    IoReset,
+    Utf8,
+    Capacity,
+    Other,
+}
+
+impl ReadErrorKind {
+    pub const ALL: [ReadErrorKind; 5] = [
+        Self::Protocol,
+        Self::IoReset,
+        Self::Utf8,
+        Self::Capacity,
+        Self::Other,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Protocol => "protocol",
+            Self::IoReset => "io_reset",
+            Self::Utf8 => "utf8",
+            Self::Capacity => "capacity",
+            Self::Other => "other",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|r| *r == self).unwrap_or(0)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadFailure {
+    pub kind: ReadErrorKind,
+    pub text: String,
+}
+
+fn websocket_error_in<'a>(err: &'a (dyn std::error::Error + 'static)) -> Option<&'a tungstenite::Error> {
+    let mut cur: Option<&'a (dyn std::error::Error + 'static)> = Some(err);
+    while let Some(e) = cur {
+        if let Some(ws) = e.downcast_ref::<tungstenite::Error>() {
+            return Some(ws);
+        }
+        cur = e.source();
+    }
+    None
+}
+
+fn io_reset(kind: io::ErrorKind) -> bool {
+    matches!(
+        kind,
+        io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::BrokenPipe
+            | io::ErrorKind::UnexpectedEof
+    )
+}
+
+fn bounded_text(raw: &str) -> String {
+    raw.chars()
+        .take(READ_ERROR_TEXT_MAX_CHARS)
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
+}
+
+impl ReadFailure {
+    pub fn from_error(err: &(dyn std::error::Error + 'static)) -> Self {
+        use tungstenite::error::ProtocolError;
+        let Some(ws) = websocket_error_in(err) else {
+            return Self { kind: ReadErrorKind::Other, text: bounded_text(&err.to_string()) };
+        };
+        let kind = match ws {
+            tungstenite::Error::Io(e) if io_reset(e.kind()) => ReadErrorKind::IoReset,
+            tungstenite::Error::Protocol(ProtocolError::ResetWithoutClosingHandshake) => {
+                ReadErrorKind::IoReset
+            }
+            tungstenite::Error::Protocol(_) => ReadErrorKind::Protocol,
+            tungstenite::Error::Utf8(_) => ReadErrorKind::Utf8,
+            tungstenite::Error::Capacity(_) => ReadErrorKind::Capacity,
+            _ => ReadErrorKind::Other,
+        };
+        let text = match ws {
+            tungstenite::Error::Utf8(_) => "UTF-8 encoding error".to_owned(),
+            other => bounded_text(&other.to_string()),
+        };
+        Self { kind, text }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -443,6 +536,61 @@ mod tests {
                 "cadence {cadence_ms} ms, missed {missed}, rtt {rtt_ms} ms"
             );
         }
+    }
+
+    #[test]
+    fn every_read_error_kind_has_a_distinct_label() {
+        let mut labels: Vec<&str> = ReadErrorKind::ALL.iter().map(|e| e.label()).collect();
+        labels.sort_unstable();
+        labels.dedup();
+        assert_eq!(labels.len(), ReadErrorKind::ALL.len());
+        for (i, e) in ReadErrorKind::ALL.iter().enumerate() {
+            assert_eq!(e.index(), i);
+        }
+    }
+
+    #[test]
+    fn websocket_errors_are_classified_by_kind() {
+        use tungstenite::error::{CapacityError, ProtocolError};
+        let cases: Vec<(tungstenite::Error, ReadErrorKind)> = vec![
+            (
+                tungstenite::Error::Protocol(ProtocolError::UnmaskedFrameFromClient),
+                ReadErrorKind::Protocol,
+            ),
+            (
+                tungstenite::Error::Protocol(ProtocolError::ResetWithoutClosingHandshake),
+                ReadErrorKind::IoReset,
+            ),
+            (
+                tungstenite::Error::Io(io::Error::from(io::ErrorKind::ConnectionReset)),
+                ReadErrorKind::IoReset,
+            ),
+            (
+                tungstenite::Error::Io(io::Error::from(io::ErrorKind::PermissionDenied)),
+                ReadErrorKind::Other,
+            ),
+            (tungstenite::Error::Utf8("secret-token-bytes".into()), ReadErrorKind::Utf8),
+            (
+                tungstenite::Error::Capacity(CapacityError::MessageTooLong { size: 9, max_size: 4 }),
+                ReadErrorKind::Capacity,
+            ),
+            (tungstenite::Error::AlreadyClosed, ReadErrorKind::Other),
+        ];
+        for (err, kind) in cases {
+            let wrapped = axum::Error::new(err);
+            let failure = ReadFailure::from_error(&wrapped);
+            assert_eq!(failure.kind, kind, "{}", failure.text);
+            assert!(!failure.text.contains("secret-token"), "{}", failure.text);
+        }
+    }
+
+    #[test]
+    fn read_error_text_is_bounded_and_single_line() {
+        let long = io::Error::other(format!("a\nb{}", "x".repeat(1000)));
+        let failure = ReadFailure::from_error(&long);
+        assert_eq!(failure.kind, ReadErrorKind::Other);
+        assert_eq!(failure.text.chars().count(), READ_ERROR_TEXT_MAX_CHARS);
+        assert!(!failure.text.contains('\n'));
     }
 
     #[test]

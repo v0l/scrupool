@@ -7,7 +7,10 @@ use crate::coordinator::{now_unix_secs, PoolCoordinator, WorkerRow};
 use crate::ledger::{BlockStatus, LedgerError, MinerAccount, PoolBlockRecord, PoolLedger};
 use crate::payouts::{fetch_spendable, wallet_address_hashes};
 
+use super::churn::ChurnSnapshot;
 use super::metrics::MetricsSnapshot;
+
+pub const CHURN_ROWS_MAX: usize = 20;
 
 pub const MINER_ROWS_MAX: usize = 200;
 pub const BLOCK_ROWS_MAX: usize = 100;
@@ -29,6 +32,7 @@ pub struct SharesResponse {
     pub verify_queue_depth: usize,
     pub verifier_engines: usize,
     pub verifier_engines_created: usize,
+    pub churn: ChurnSnapshot,
 }
 
 #[derive(Debug, Serialize)]
@@ -102,6 +106,7 @@ pub fn shares_snapshot(coord: &PoolCoordinator) -> SharesResponse {
         verify_queue_depth: verifiers.waiting(),
         verifier_engines: verifiers.capacity(),
         verifier_engines_created: verifiers.cache_builds() as usize,
+        churn: coord.churn.snapshot(now_unix_secs(), CHURN_ROWS_MAX),
     }
 }
 

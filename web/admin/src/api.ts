@@ -145,6 +145,11 @@ export interface Health {
 }
 
 export interface Shares {
+  churn?: {
+    limit: number;
+    window_secs: number;
+    top: { address: string; connections: number; read_errors: number; first_unix: number; last_unix: number; over_limit: boolean }[];
+  };
   accepted_last_minute: number;
   verify_queue_depth: number;
   verifier_engines: number;
@@ -156,6 +161,7 @@ export interface Shares {
     worker_registrations: number;
     rejects_by_reason: { reason: string; count: number }[];
     disconnects_by_reason: { reason: string; count: number }[];
+    read_errors_by_kind?: { reason: string; count: number }[];
     verify_latency: { samples: number; p50_micros: number; p95_micros: number; p99_micros: number };
   };
 }

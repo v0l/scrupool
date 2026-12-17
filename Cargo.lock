@@ -1222,6 +1222,7 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
+ "tungstenite 0.29.0",
 ]
 
 [[package]]

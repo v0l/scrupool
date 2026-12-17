@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::admin::controls::AdminControls;
+use crate::admin::churn::ChurnTracker;
 use crate::admin::metrics::PoolMetrics;
 use crate::config::PoolConfig;
 use crate::redact::mask_address;
@@ -422,6 +423,7 @@ pub struct PoolCoordinator {
     pub job_feed: watch::Sender<PublishedJob>,
     pub started_at_unix: u64,
     pub metrics: PoolMetrics,
+    pub churn: ChurnTracker,
     pub controls: AdminControls,
     rpc_cookie_cache: Mutex<Option<String>>,
     sparkline_cache: Mutex<Option<(u64, HashMap<String, MinerSeries>)>>,
@@ -868,6 +870,10 @@ impl PoolCoordinator {
         tracing::info!(verifiers = verifier_capacity, "concurrent RandomX verifications on one shared light cache per seed");
         let controls = AdminControls::load(&ledger, &config)
             .map_err(|e| format!("load admin state: {e}"))?;
+        let churn_tracker = ChurnTracker::new(
+            config.max_conns_per_ip as u64,
+            config.worker_idle_floor().as_secs().saturating_mul(config.max_conns_per_ip as u64),
+        );
         Ok(Arc::new(Self {
             config,
             params,
@@ -878,6 +884,7 @@ impl PoolCoordinator {
             job_feed,
             started_at_unix: now_unix_secs(),
             metrics: PoolMetrics::default(),
+            churn: churn_tracker,
             controls,
             rpc_cookie_cache: Mutex::new(None),
             sparkline_cache: Mutex::new(None),

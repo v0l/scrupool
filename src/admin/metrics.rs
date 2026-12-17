@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
-use crate::liveness::SessionEnd;
+use crate::liveness::{ReadErrorKind, SessionEnd};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RejectReason {
@@ -80,6 +80,7 @@ pub struct PoolMetrics {
     latency_micros_log2: [AtomicU64; LATENCY_BUCKETS],
     worker_registrations: AtomicU64,
     disconnects: [AtomicU64; SessionEnd::ALL.len()],
+    read_errors: [AtomicU64; ReadErrorKind::ALL.len()],
 }
 
 impl Default for PoolMetrics {
@@ -90,6 +91,7 @@ impl Default for PoolMetrics {
             latency_micros_log2: std::array::from_fn(|_| AtomicU64::new(0)),
             worker_registrations: AtomicU64::new(0),
             disconnects: std::array::from_fn(|_| AtomicU64::new(0)),
+            read_errors: std::array::from_fn(|_| AtomicU64::new(0)),
         }
     }
 }
@@ -117,6 +119,8 @@ pub struct MetricsSnapshot {
     pub verify_latency: LatencySummary,
     pub worker_registrations: u64,
     pub disconnects_by_reason: Vec<RejectCount>,
+    #[serde(default)]
+    pub read_errors_by_kind: Vec<RejectCount>,
 }
 
 fn bucket_of(micros: u64) -> usize {
@@ -148,6 +152,10 @@ impl PoolMetrics {
 
     pub fn record_disconnect(&self, end: SessionEnd) {
         self.disconnects[end.index()].fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_read_error(&self, kind: ReadErrorKind) {
+        self.read_errors[kind.index()].fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn snapshot(&self) -> MetricsSnapshot {
@@ -182,6 +190,13 @@ impl PoolMetrics {
                 .map(|e| RejectCount {
                     reason: e.label(),
                     count: self.disconnects[e.index()].load(Ordering::Relaxed),
+                })
+                .collect(),
+            read_errors_by_kind: ReadErrorKind::ALL
+                .iter()
+                .map(|k| RejectCount {
+                    reason: k.label(),
+                    count: self.read_errors[k.index()].load(Ordering::Relaxed),
                 })
                 .collect(),
         }

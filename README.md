@@ -189,6 +189,22 @@ scrupool log level [level]     # print the level, or set it for this process
 
 A panic writes its location, payload and backtrace to the log before the process ends. Wallet files, the mnemonic, RPC cookies and full payout addresses are never logged: a canary test in `src/logging.rs` sends a passphrase and a full address through `config check` and checks neither survives. Addresses that must appear in a log line are shortened by `src/redact.rs`.
 
+## Disconnect reasons
+
+Every worker session ends with one `worker disconnected` warning and one count in the operator dashboard table `Disconnect reason`. The `end=` field and the table use these words:
+
+| Word | Meaning |
+|---|---|
+| `peer_closed` | the miner sent a close frame or the stream ended cleanly |
+| `read_error` | reading the websocket failed, see below |
+| `write_error` | sending to the miner failed |
+| `idle_no_bytes` | no byte moved either way for the idle limit (`--keepalive-secs` x `--missed-keepalives` plus the round trip) |
+| `job_feed_closed` | the pool stopped publishing jobs, normally a shutdown |
+
+A `read_error` also carries `error_kind=` and `error=` in the log line, and a count in the `Read error kind` table. `error=` is the library error text cut to 160 characters, never payload bytes or tokens. The kinds are `protocol` (a bad frame or handshake rule, for example an unmasked client frame), `io_reset` (the connection was reset or cut without a close frame), `utf8` (a text frame that was not UTF-8), `capacity` (a message over the size limit) and `other`.
+
+The pool also counts connections and read errors per source address in a window of `--keepalive-secs` x `--missed-keepalives` seconds (90 s by default, the idle limit). When one address passes `--max-conns-per-ip` connections or read errors inside a window, the pool logs `address connection churn over limit` once for that window, with the counts and the first and last time (unix seconds). The operator dashboard lists the top addresses. The pool never bans on its own: use the ban and limit actions.
+
 ## Operator API
 
 The admin API is served on the main listener under `/admin`, and only when `--admin-pubkeys` is set. Every request carries `Authorization: Nostr <base64 event>`, a NIP-98 event (kind 27235) with the absolute `u` URL, the `method`, and for any request with a body or a write a `payload` tag holding the sha256 of the body. A key outside the list gets 403, a bad or reused event 401, and ten failures from one address within the window lock it out for the rest of the window.

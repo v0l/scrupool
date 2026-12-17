@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod churn;
 pub mod controls;
 pub mod metrics;
 pub mod read;

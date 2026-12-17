@@ -63,6 +63,22 @@ export function OverviewPage({ auto }: { auto: number | null }) {
               rows={d.shares.metrics.disconnects_by_reason.filter((r) => r.count > 0).map((r) => [r.reason.replace(/_/g, ' '), r.count])}
               empty="No worker has disconnected since the pool started."
             />
+            <Table
+              head={['Read error kind', 'Count']}
+              rows={(d.shares.metrics.read_errors_by_kind ?? []).filter((r) => r.count > 0).map((r) => [r.reason.replace(/_/g, ' '), r.count])}
+              empty="No websocket read error since the pool started."
+            />
+            <Table
+              head={['Address', 'Connections', 'Read errors', 'First', 'Last']}
+              rows={(d.shares.churn?.top ?? []).map((r) => [
+                r.over_limit ? `${r.address} (over limit)` : r.address,
+                r.connections,
+                r.read_errors,
+                utcStamp(r.first_unix),
+                utcStamp(r.last_unix),
+              ])}
+              empty="No connections in the current churn window."
+            />
           </div>
 
           <div class="panel">
