@@ -72,7 +72,6 @@ fn micros(d: Duration) -> u64 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KernelTcp {
     pub bytes_received: u64,
-    pub bytes_acked: u64,
     pub rtt: Duration,
 }
 
@@ -98,7 +97,6 @@ fn kernel_tcp(fd: i32) -> Option<KernelTcp> {
     }
     Some(KernelTcp {
         bytes_received: info.tcpi_bytes_received,
-        bytes_acked: info.tcpi_bytes_acked,
         rtt: Duration::from_micros(u64::from(info.tcpi_rtt) + 4 * u64::from(info.tcpi_rttvar)),
     })
 }
@@ -240,7 +238,6 @@ impl PeerPath {
 struct Moved {
     app_read: u64,
     kernel_received: u64,
-    kernel_acked: u64,
 }
 
 pub fn idle_limit(cadence: Duration, missed_keepalives: u32, round_trip: Duration) -> Duration {
@@ -290,9 +287,6 @@ impl LinkWatch {
         if let Some(k) = self.link.kernel() {
             self.kernel_rtt = k.rtt;
             moved.kernel_received = k.bytes_received;
-            if self.path == PeerPath::Direct {
-                moved.kernel_acked = k.bytes_acked;
-            }
         }
         moved
     }
@@ -494,8 +488,8 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn acked_sends_count_only_for_a_direct_peer() {
-        for (path, expect_moved) in [(PeerPath::Direct, true), (PeerPath::Proxied, false)] {
+    async fn acked_sends_never_count_as_moved() {
+        for path in [PeerPath::Direct, PeerPath::Proxied] {
             let (mut server, _client) = pair().await;
             let mut watch = LinkWatch::new(server.link(), path, Duration::from_secs(1), 1);
             let before = watch.last_moved_at;
@@ -503,7 +497,7 @@ mod tests {
             server.write_all(b"ping").await.unwrap();
             tokio::time::sleep(Duration::from_millis(20)).await;
             watch.observe();
-            assert_eq!(watch.last_moved_at > before, expect_moved, "{path:?}");
+            assert_eq!(watch.last_moved_at, before, "{path:?}");
         }
     }
 

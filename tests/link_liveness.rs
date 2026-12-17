@@ -169,6 +169,24 @@ async fn a_live_but_silent_miner_is_kept_by_its_pong_replies() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_client_that_neither_reads_nor_writes_is_dropped_within_the_derived_limit() {
+    let (_node, pool) = pool_on_fake_node("hung").await;
+    let address = devnet_address();
+    let (miner, _) = FakeMiner::connect(pool.addr, &address, "hung").await;
+    let started = Instant::now();
+    while pool.coord.worker_state(&miner.worker_id).is_some() {
+        assert!(
+            started.elapsed() < derived_limit() * 2 + Duration::from_secs(2),
+            "hung client still registered after {:?}",
+            started.elapsed()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(disconnects(&pool), vec![("idle_no_bytes", 1)]);
+    drop(miner);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_dead_peer_is_dropped_within_the_derived_limit() {
     if std::env::var_os("LINK_NETNS").is_none() {
         let exe = std::env::current_exe().unwrap();
