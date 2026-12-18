@@ -1,15 +1,22 @@
 :root {
-  color-scheme: light;
-  --paper: #eef1ee;
-  --paper-deep: #e3e8e4;
-  --ink: #111a2e;
-  --slate: #5d6677;
-  --rule: #cdd3cf;
-  --blue: #2c3fd0;
-  --blue-soft: rgba(44, 63, 208, 0.1);
-  --red: #c23a2e;
-  --green: #1f7a4d;
-  --amber: #946200;
+  color-scheme: light dark;
+  --paper: light-dark(#eef1ee, #0f141b);
+  --paper-deep: light-dark(#e3e8e4, #1a222e);
+  --surface: light-dark(#ffffff, #141b25);
+  --ink: light-dark(#111a2e, #e6ebf1);
+  --slate: light-dark(#5d6677, #9aa8ba);
+  --rule: light-dark(#cdd3cf, #2b3542);
+  --blue: light-dark(#2c3fd0, #8aa1ff);
+  --blue-hover: light-dark(#2335b3, #a4b5ff);
+  --blue-soft: light-dark(rgba(44, 63, 208, 0.1), rgba(138, 161, 255, 0.16));
+  --on-accent: light-dark(#ffffff, #0a1020);
+  --red: light-dark(#c23a2e, #ff7a6e);
+  --red-soft: light-dark(rgba(194, 58, 46, 0.06), rgba(255, 122, 110, 0.12));
+  --green: light-dark(#1f7a4d, #52c28e);
+  --amber: light-dark(#946200, #e3ae45);
+  --placeholder: light-dark(#98a0ae, #7d8899);
+  --switch-active-bg: var(--ink);
+  --switch-active-fg: var(--paper);
   --serif: 'Fraunces Variable', Georgia, serif;
   --sans: 'Hanken Grotesk Variable', system-ui, sans-serif;
   font-family: var(--sans);
@@ -485,12 +492,13 @@ button:hover:not(:disabled):not([aria-pressed='true']) {
 button.primary {
   background: var(--blue);
   border-color: var(--blue);
-  color: #fff;
+  color: var(--on-accent);
   font-weight: 600;
 }
 
 button.primary:hover:not(:disabled) {
-  background: #2335b3;
+  background: var(--blue-hover);
+  border-color: var(--blue-hover);
 }
 
 button:disabled {
@@ -580,7 +588,7 @@ tr.offline td {
 .select select {
   font: inherit;
   color: var(--ink);
-  background: #fff;
+  background: var(--surface);
   border: 1px solid var(--ink);
   border-radius: 4px;
   padding: 8px 12px;
@@ -642,7 +650,7 @@ code {
   color: var(--red);
   border-left: 3px solid var(--red);
   padding: 8px 12px;
-  background: rgba(194, 58, 46, 0.06);
+  background: var(--red-soft);
   overflow-wrap: anywhere;
 }
 
@@ -711,7 +719,7 @@ code {
 input {
   font: inherit;
   color: var(--ink);
-  background: #fff;
+  background: var(--surface);
   border: 1px solid var(--ink);
   border-radius: 4px;
   padding: 10px 12px;
@@ -720,7 +728,7 @@ input {
 }
 
 input::placeholder {
-  color: #98a0ae;
+  color: var(--placeholder);
 }
 
 input:focus-visible,
@@ -833,6 +841,14 @@ footer {
   .stat-value {
     font-size: 1.35rem;
   }
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
 }
 
 @media (prefers-reduced-motion: reduce) {

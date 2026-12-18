@@ -1,0 +1,23 @@
+.theme-switch {
+  display: inline-flex;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  overflow: hidden;
+  flex: none;
+}
+
+.theme-switch button {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  padding: 8px 12px;
+  min-height: 44px;
+  min-width: 44px;
+  font-size: 0.85rem;
+}
+
+.theme-switch button[aria-pressed='true'] {
+  background: var(--switch-active-bg);
+  color: var(--switch-active-fg);
+}

@@ -236,7 +236,7 @@ Read routes, all `GET`: `/admin/api/v1/whoami`, `health` (node, template, proces
 
 ## Dashboard
 
-The website in `web/` is built with Vite, Preact and TypeScript. The pool serves the built files from `--web-dir` on the same port as the API.
+The website in `web/` is built with Vite, Preact and TypeScript. The pool serves the built files from `--web-dir` on the same port as the API. Both dashboards have a light and dark theme toggle that follows the system setting by default and keeps the chosen theme in `localStorage` under `scruple-theme`, applied before first paint by an inline script that the Vite configs add to each page.
 
 | Page | Content |
 |---|---|

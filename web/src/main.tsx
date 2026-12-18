@@ -10,6 +10,8 @@ import { usePathRoute, usePoll } from './hooks';
 import { Link } from './link';
 import { Miner } from './miner';
 import { pageFor, pageTitle } from './seo';
+import { ThemeToggle } from './theme-toggle';
+import { THEME_COLORS } from './theme-colors';
 import './style.css';
 
 function App() {
@@ -41,6 +43,7 @@ function App() {
             Miner
           </Link>
         </nav>
+        <ThemeToggle colors={THEME_COLORS.public} />
       </header>
       <main>
         {page === 'dashboard' ? <Dashboard /> : null}

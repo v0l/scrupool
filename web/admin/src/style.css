@@ -1,15 +1,22 @@
 :root {
-  color-scheme: dark;
-  --bg: #121a24;
-  --panel: #1a2431;
-  --raised: #223041;
-  --line: #2f3f54;
-  --text: #e6ebf1;
-  --muted: #9aa8ba;
-  --ok: #52c28e;
-  --warn: #e3ae45;
-  --bad: #f0746a;
-  --accent: #86a9ff;
+  color-scheme: light dark;
+  --bg: light-dark(#f2f4f7, #121a24);
+  --panel: light-dark(#ffffff, #1a2431);
+  --raised: light-dark(#e9edf2, #223041);
+  --line: light-dark(#ccd5df, #2f3f54);
+  --text: light-dark(#18212c, #e6ebf1);
+  --muted: light-dark(#5c6a7a, #9aa8ba);
+  --ok: light-dark(#1f7a4d, #52c28e);
+  --warn: light-dark(#8a5d00, #e3ae45);
+  --bad: light-dark(#c23a2e, #f0746a);
+  --accent: light-dark(#2c3fd0, #86a9ff);
+  --on-accent: light-dark(#ffffff, #0c1422);
+  --on-bad: light-dark(#ffffff, #1d0b09);
+  --bad-soft: light-dark(rgba(194, 58, 46, 0.08), rgba(240, 116, 106, 0.12));
+  --ok-soft: light-dark(rgba(31, 122, 77, 0.1), rgba(82, 194, 142, 0.12));
+  --scrim: light-dark(rgba(17, 26, 46, 0.55), rgba(5, 9, 14, 0.7));
+  --switch-active-bg: var(--text);
+  --switch-active-fg: var(--bg);
   --serif: 'Fraunces Variable', Georgia, serif;
   --sans: 'Hanken Grotesk Variable', system-ui, sans-serif;
   font-family: var(--sans);
@@ -270,13 +277,13 @@ button:disabled {
 button.primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #0c1422;
+  color: var(--on-accent);
   font-weight: 600;
 }
 button.danger {
   background: var(--bad);
   border-color: var(--bad);
-  color: #1d0b09;
+  color: var(--on-bad);
   font-weight: 600;
 }
 button.ghost {
@@ -371,16 +378,16 @@ input[type='checkbox'] {
   border-radius: 4px;
 }
 .before {
-  background: rgba(240, 116, 106, 0.12);
+  background: var(--bad-soft);
 }
 .after {
-  background: rgba(82, 194, 142, 0.12);
+  background: var(--ok-soft);
 }
 
 .scrim {
   position: fixed;
   inset: 0;
-  background: rgba(5, 9, 14, 0.7);
+  background: var(--scrim);
   display: grid;
   place-items: center;
   padding: 16px;
@@ -453,6 +460,14 @@ input[type='checkbox'] {
   .actions button {
     flex: 1 1 100%;
   }
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
 }
 
 @media (prefers-reduced-motion: reduce) {

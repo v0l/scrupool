@@ -7,6 +7,8 @@ import { hasLocalKey, signIn, signOut, type WhoAmI } from './api';
 import { shortKey } from './format';
 import { useAdminData, useHashRoute, useNip07Ready } from './hooks';
 import { MinersPage, MoneyPage, OverviewPage } from './pages';
+import { ThemeToggle } from '../../src/theme-toggle';
+import { THEME_COLORS } from '../../src/theme-colors';
 import './style.css';
 
 const PAGES = [
@@ -94,6 +96,7 @@ function App() {
           <span>Pool operator</span>
         </div>
         <Identity />
+        <ThemeToggle colors={THEME_COLORS.admin} />
         <label class="live">
           <input type="checkbox" checked={live} onChange={(e) => setLive(e.currentTarget.checked)} />
           <span>Refresh every 10 seconds</span>
