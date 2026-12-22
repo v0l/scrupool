@@ -240,7 +240,7 @@ The website in `web/` is built with Vite, Preact and TypeScript. The pool serves
 
 | Page | Content |
 |---|---|
-| `/` | live hashrate, history charts, network figures, recent blocks, payouts and a leaderboard |
+| `/` | live hashrate, history charts, network figures, a notice with a link to pools.scruple.money when the pool holds over 33% of the network hashrate, recent blocks, payouts and a leaderboard |
 | `/connect` | the endpoint, a mining command for your address and the pool terms |
 | `/miner/<address>` | workers, balances, hashrate history, payout history and a table of how each block was split |
 

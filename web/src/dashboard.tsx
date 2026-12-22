@@ -13,6 +13,7 @@ import {
 import { HistoryChart, formatMetric } from './chart';
 import { sortLeaderboard, type SortKey } from './leaderboard';
 import { sparklinePath } from './sparkline';
+import { decentralisationWarning } from './decentralisation';
 
 const SPARK_W = 120;
 const SPARK_H = 28;
@@ -143,6 +144,16 @@ function Hero({ s }: { s: PoolStats }) {
         <p class="summary-empty">No samples in the last {rangeLabel.toLowerCase()} yet.</p>
       )}
     </section>
+  );
+}
+
+function DecentralisationNotice({ s }: { s: PoolStats }) {
+  const warning = decentralisationWarning(s);
+  if (!warning) return null;
+  return (
+    <p class="notice" role="status">
+      {warning.text} <a href={warning.url}>{warning.linkText}</a>
+    </p>
   );
 }
 
@@ -317,6 +328,7 @@ export function Dashboard() {
     <>
       {stats.error ? <div class="error">Showing the last figures received. Refresh failed: {stats.error}</div> : null}
       <Hero s={s} />
+      <DecentralisationNotice s={s} />
       <Ledger s={s} />
       <section class="records">
         <div class="tabs" role="tablist">

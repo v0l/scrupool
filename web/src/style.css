@@ -654,6 +654,20 @@ code {
   overflow-wrap: anywhere;
 }
 
+.notice {
+  color: var(--ink);
+  border-left: 3px solid var(--amber);
+  padding: 8px 12px;
+  margin: 16px 0;
+  background: var(--paper-deep);
+  overflow-wrap: anywhere;
+}
+
+.notice a {
+  color: var(--amber);
+  font-weight: 600;
+}
+
 .error.small {
   margin-top: 6px;
   font-size: 0.88rem;
