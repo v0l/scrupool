@@ -1789,6 +1789,10 @@ impl PoolCoordinator {
             );
         };
 
+        let network_work = work_from_bits(header.target_bits)
+            .map_or(u64::MAX, |w| u256_to_f64(&w).round().clamp(1.0, u64::MAX as f64) as u64);
+        let credited_diff = credited_diff.min(network_work);
+
         let roll_diff = hash_difficulty_approx(&hash);
         let block_height = block_snapshot
             .transactions
