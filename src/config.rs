@@ -79,7 +79,7 @@ pub struct PoolConfig {
     #[arg(long, env = "SCRUPLE_POOL_PPLNS_WINDOW_FACTOR", default_value_t = 2)]
     pub pplns_window_factor: u64,
 
-    /// Starting share difficulty assigned to newly connected workers (also seeded from reported_hps when higher)
+    /// Starting share difficulty assigned to newly connected workers
     #[arg(long, env = "SCRUPLE_POOL_INITIAL_SHARE_DIFF", default_value_t = 8_192)]
     pub initial_share_diff: u64,
 

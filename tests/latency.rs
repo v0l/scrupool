@@ -146,13 +146,13 @@ async fn share_stage_round(coord: &Arc<PoolCoordinator>, address: &str, concurre
         let address = address.to_owned();
         tasks.push(tokio::spawn(async move {
             let mut out = Vec::new();
-            let mut worker = coord.register_worker(address.clone(), format!("s{t}"), "bench".into(), 0);
+            let mut worker = coord.register_worker(address.clone(), format!("s{t}"), "bench".into());
             let mut registered = Instant::now();
             let mut i = 0u64;
             while out.len() < per_task {
                 if registered.elapsed() > Duration::from_millis(1500) {
                     coord.unregister_worker(&worker.worker_id);
-                    worker = coord.register_worker(address.clone(), format!("s{t}"), "bench".into(), 0);
+                    worker = coord.register_worker(address.clone(), format!("s{t}"), "bench".into());
                     registered = Instant::now();
                     i = 0;
                 }
@@ -160,7 +160,7 @@ async fn share_stage_round(coord: &Arc<PoolCoordinator>, address: &str, concurre
                 let (ns, _) = worker.nonce_range();
                 let mut times = ShareStageTimes::default();
                 let o = coord
-                    .submit_share_timed(&worker.worker_id, &job.job_id, ns + i, 0, &mut times)
+                    .submit_share_timed(&worker.worker_id, &job.job_id, ns + i, &mut times)
                     .await;
                 i += 1;
                 assert!(o.accepted, "share rejected: {:?}", o.reason);
@@ -337,13 +337,13 @@ async fn bench_block_found() {
     let mut total = Vec::new();
     let mut blocks = 0;
     let mut nonce = 0u64;
-    let mut worker = pool.coord.register_worker(address.clone(), "b".into(), "bench".into(), 0);
+    let mut worker = pool.coord.register_worker(address.clone(), "b".into(), "bench".into());
     let mut registered = Instant::now();
     let mut warm = true;
     while blocks < 12 {
         if registered.elapsed() > Duration::from_millis(1500) {
             pool.coord.unregister_worker(&worker.worker_id);
-            worker = pool.coord.register_worker(address.clone(), "b".into(), "bench".into(), 0);
+            worker = pool.coord.register_worker(address.clone(), "b".into(), "bench".into());
             registered = Instant::now();
             nonce = 0;
         }
@@ -352,7 +352,7 @@ async fn bench_block_found() {
         let mut times = ShareStageTimes::default();
         let o = pool
             .coord
-            .submit_share_timed(&worker.worker_id, &job.job_id, ns + nonce, 0, &mut times)
+            .submit_share_timed(&worker.worker_id, &job.job_id, ns + nonce, &mut times)
             .await;
         nonce += 1;
         if o.block_found {

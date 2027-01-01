@@ -40,8 +40,6 @@ fn count(pool: &Pool, label: &str) -> u64 {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn websocket_miner_gets_grace_for_one_measured_round_trip_after_learning_the_new_difficulty() {
-    use scruple::pool::PoolClientMsg;
-
     let node = FakeNode::start(HARD_BITS).await;
     let dir = temp_dir("grace_ws");
     let pool = start_pool(pool_config(
@@ -68,12 +66,11 @@ async fn websocket_miner_gets_grace_for_one_measured_round_trip_after_learning_t
     println!("measured ping round trip on loopback: {measured:?}");
     pool.coord.note_worker_rtt(&miner.worker_id, Duration::from_secs(3600));
 
-    for hps in [1u64, 20] {
-        send_msg(&mut miner.ws, &PoolClientMsg::Ping { ts: 0, reported_hps: hps }).await;
-        let j = miner.next_job().await;
-        println!("job announced difficulty {}", j.share_difficulty);
+    for difficulty in [20u64, 400] {
+        pool.coord.set_worker_difficulty(&miner.worker_id, difficulty);
+        pool.coord.refresh_template(true).await.unwrap();
+        while miner.next_job().await.share_difficulty != difficulty {}
     }
-    assert_eq!(miner.job.share_difficulty, 400);
 
     let job_id = job.job_id.clone();
     let inside = miner.submit(1, &job_id, nonces.below_first_step[0]).await;
@@ -107,11 +104,11 @@ async fn share_found_at_an_older_step_inside_the_window_is_credited_at_that_step
     ))
     .await;
     let address = devnet_address();
-    let worker = pool.coord.register_worker(address.clone(), "rig".into(), "test".into(), 0);
+    let worker = pool.coord.register_worker(address.clone(), "rig".into(), "test".into());
     let job = pool.coord.current_job().unwrap();
     let nonces = find_nonces(&job, worker.nonce_range().0, 20, 400);
-    pool.coord.update_worker_hps(&worker.worker_id, 1);
-    pool.coord.update_worker_hps(&worker.worker_id, 20);
+    pool.coord.set_worker_difficulty(&worker.worker_id, 20);
+    pool.coord.set_worker_difficulty(&worker.worker_id, 400);
 
     let work = || {
         pool.coord
@@ -121,10 +118,10 @@ async fn share_found_at_an_older_step_inside_the_window_is_credited_at_that_step
             .get("rig")
             .map_or(0, |s| s.accepted_work)
     };
-    let oldest = pool.coord.handle_submit_share(&worker.worker_id, &job.job_id, nonces.below_first_step[0], 0).await;
+    let oldest = pool.coord.handle_submit_share(&worker.worker_id, &job.job_id, nonces.below_first_step[0]).await;
     assert!(oldest.accepted, "{:?}", oldest.reason);
     assert_eq!(work(), 1);
-    let middle = pool.coord.handle_submit_share(&worker.worker_id, &job.job_id, nonces.between_steps[0], 0).await;
+    let middle = pool.coord.handle_submit_share(&worker.worker_id, &job.job_id, nonces.between_steps[0]).await;
     assert!(middle.accepted, "{:?}", middle.reason);
     assert_eq!(work(), 21);
 
@@ -143,12 +140,12 @@ async fn rejects_after_two_retargets_are_counted_by_cause() {
     ))
     .await;
     let address = devnet_address();
-    let worker = pool.coord.register_worker(address, "rig".into(), "test".into(), 0);
+    let worker = pool.coord.register_worker(address, "rig".into(), "test".into());
     let job = pool.coord.current_job().unwrap();
     let nonces = find_nonces(&job, worker.nonce_range().0, 20, 400);
 
-    assert_eq!(pool.coord.update_worker_hps(&worker.worker_id, 1), Some(20));
-    assert_eq!(pool.coord.update_worker_hps(&worker.worker_id, 20), Some(400));
+    pool.coord.set_worker_difficulty(&worker.worker_id, 20);
+    pool.coord.set_worker_difficulty(&worker.worker_id, 400);
 
     let mut table = Vec::new();
     let submit = |label: &'static str, nonce: u64| {
@@ -156,7 +153,7 @@ async fn rejects_after_two_retargets_are_counted_by_cause() {
         let id = worker.worker_id.clone();
         let job_id = job.job_id.clone();
         async move {
-            let o = coord.handle_submit_share(&id, &job_id, nonce, 0).await;
+            let o = coord.handle_submit_share(&id, &job_id, nonce).await;
             (label, o.accepted, o.reason)
         }
     };

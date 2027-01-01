@@ -116,7 +116,7 @@ export function MinersPage({ auto }: { auto: number | null }) {
               rows={d.workers.map((w) => [
                 <code class="addr">{shortKey(w.address)}</code>,
                 w.worker_name,
-                formatHashrate(w.reported_hps),
+                formatHashrate(w.hashrate_hps),
                 w.share_difficulty,
                 `${formatDuration(w.last_share_age_secs)} ago`,
                 formatDuration(w.connected_secs),

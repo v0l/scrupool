@@ -171,7 +171,7 @@ export interface WorkerRow {
   address: string;
   worker_name: string;
   agent: string;
-  reported_hps: number;
+  hashrate_hps: number;
   share_difficulty: number;
   connected_secs: number;
   last_share_age_secs: number;

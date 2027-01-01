@@ -597,8 +597,8 @@ async fn banning_a_miner_refuses_registration_and_shares_until_lifted() {
         coord.controls.registration_refusal(&addr, 0, now_unix_secs()).as_deref(),
         Some("banned: contact the operator")
     );
-    let worker = coord.register_worker(addr.clone(), "rig".into(), "t".into(), 0);
-    let out = coord.handle_submit_share(&worker.worker_id, "j1-1", 1, 0).await;
+    let worker = coord.register_worker(addr.clone(), "rig".into(), "t".into());
+    let out = coord.handle_submit_share(&worker.worker_id, "j1-1", 1).await;
     assert!(!out.accepted);
     assert_eq!(out.reason.as_deref(), Some("banned: contact the operator"));
 

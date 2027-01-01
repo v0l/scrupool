@@ -42,7 +42,7 @@ const live = (name: string, hps: number, secs = 60, id = name): WorkerSummary =>
   address_short: 'xsl1p…',
   worker_name: name,
   agent: 'scruple/0.0.6',
-  reported_hps: hps,
+  hashrate_hps: hps,
   share_difficulty: 1000,
   best_difficulty: 5000,
   connected_secs: secs,

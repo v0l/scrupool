@@ -294,7 +294,7 @@ async fn handle_worker_socket(
         address,
         worker,
         agent,
-        reported_hps,
+        ..
     }) = hello
     else {
         let _ = send_json(
@@ -360,7 +360,6 @@ async fn handle_worker_socket(
             worker.trim().to_owned()
         },
         agent,
-        reported_hps,
     );
     let worker_id = worker_state.worker_id.clone();
     tracing::info!(
@@ -368,7 +367,6 @@ async fn handle_worker_socket(
         ip = %ip,
         worker_name = %worker_state.worker_name,
         agent = %agent_label,
-        reported_hps = worker_state.reported_hps,
         share_difficulty = worker_state.share_difficulty,
         "worker connected"
     );
@@ -477,12 +475,11 @@ async fn handle_worker_socket(
                         };
                         match cmsg {
                             PoolClientMsg::Hello { .. } => {}
-                            PoolClientMsg::Ping { ts, reported_hps } => {
+                            PoolClientMsg::Ping { ts, .. } => {
                                 let now = tokio::time::Instant::now();
                                 if let Some(prev) = last_peer_ping.replace(now) {
                                     watch.peer_ping_gap(now - prev);
                                 }
-                                let adjusted_diff = coord.update_worker_hps(&worker_id, reported_hps);
                                 let stats = coord.stats_snapshot();
                                 let acct = coord.ledger.get_miner(&canon_addr).ok().flatten().unwrap_or_default();
                                 let pong = PoolServerMsg::Pong {
@@ -494,19 +491,9 @@ async fn handle_worker_socket(
                                 if let Err(end) = send_json_live(&mut ws, &mut watch, &pong).await {
                                     break end;
                                 }
-                                if let Some(new_diff) = adjusted_diff {
-                                    if let (Some(job), Some(cur_w)) = (coord.current_job(), coord.worker_state(&worker_id)) {
-                                        let (ns, ne) = cur_w.nonce_range();
-                                        let jmsg = job_to_server_msg(&job, new_diff, ns, ne, false);
-                                        if let Err(end) = send_json_live(&mut ws, &mut watch, &jmsg).await {
-                                            break end;
-                                        }
-                                        coord.note_difficulty_announced(&worker_id, new_diff);
-                                    }
-                                }
                             }
-                            PoolClientMsg::Submit { req_id, job_id, nonce, hash_hex, reported_hps } => {
-                                let verify = coord.handle_submit_share(&worker_id, &job_id, nonce, reported_hps);
+                            PoolClientMsg::Submit { req_id, job_id, nonce, hash_hex, .. } => {
+                                let verify = coord.handle_submit_share(&worker_id, &job_id, nonce);
                                 let out = match keep_alive_while(&mut ws, &mut watch, &mut keepalive, &mut ping_sent_at, verify).await {
                                     Ok(out) => out,
                                     Err(end) => break end,

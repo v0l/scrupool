@@ -81,7 +81,7 @@ export function mergeWorkers(live: WorkerSummary[], totals: WorkerTotals[]): Wor
     };
     row.online = true;
     row.sessions += 1;
-    row.hashrate += w.reported_hps;
+    row.hashrate += w.hashrate_hps;
     row.shareDifficulty = Math.max(row.shareDifficulty, w.share_difficulty);
     row.bestDifficulty = Math.max(row.bestDifficulty, w.best_difficulty);
     row.agent = row.agent || w.agent;

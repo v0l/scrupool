@@ -32,12 +32,12 @@ async fn found_block_reaches_the_node_before_the_share_is_written() {
         }));
     }
 
-    let worker = pool.coord.register_worker(address.clone(), "rig".into(), "test".into(), 0);
+    let worker = pool.coord.register_worker(address.clone(), "rig".into(), "test".into());
     let job = pool.coord.current_job().unwrap();
     let (ns, _) = worker.nonce_range();
     let mut nonce = ns;
     let outcome = loop {
-        let o = pool.coord.handle_submit_share(&worker.worker_id, &job.job_id, nonce, 0).await;
+        let o = pool.coord.handle_submit_share(&worker.worker_id, &job.job_id, nonce).await;
         assert!(o.accepted, "share rejected: {:?}", o.reason);
         if o.block_found {
             break o;
@@ -83,14 +83,14 @@ async fn duplicate_winning_share_is_rejected_before_submit_block() {
     let pool = start_pool(pool_config(&node.addr, &dir, &["--initial-share-diff", "1", "--min-share-diff", "1"])).await;
     node.state.lock().unwrap().accept_blocks = false;
     let address = devnet_address();
-    let worker = pool.coord.register_worker(address.clone(), "rig".into(), "test".into(), 0);
+    let worker = pool.coord.register_worker(address.clone(), "rig".into(), "test".into());
     let job = pool.coord.current_job().unwrap();
     let winner = winning_nonces(&job, worker.nonce_range().0, 1)[0];
 
-    let first = pool.coord.handle_submit_share(&worker.worker_id, &job.job_id, winner, 0).await;
+    let first = pool.coord.handle_submit_share(&worker.worker_id, &job.job_id, winner).await;
     assert!(first.accepted);
     assert_eq!(node.state.lock().unwrap().submitted_at.len(), 1);
-    let again = pool.coord.handle_submit_share(&worker.worker_id, &job.job_id, winner, 0).await;
+    let again = pool.coord.handle_submit_share(&worker.worker_id, &job.job_id, winner).await;
     assert!(!again.accepted);
     assert_eq!(again.reason.as_deref(), Some("duplicate share"));
     assert!(!again.block_found);
@@ -98,9 +98,9 @@ async fn duplicate_winning_share_is_rejected_before_submit_block() {
     let miner = pool.coord.ledger.get_miner(&address).unwrap().unwrap();
     assert_eq!((miner.accepted_shares, miner.rejected_shares), (1, 1));
 
-    let outside = pool.coord.handle_submit_share(&worker.worker_id, &job.job_id, 1, 0).await;
+    let outside = pool.coord.handle_submit_share(&worker.worker_id, &job.job_id, 1).await;
     assert_eq!(outside.reason.as_deref(), Some("nonce outside assigned worker slice"));
-    let unknown = pool.coord.handle_submit_share(&worker.worker_id, "j0-0", winner + 1, 0).await;
+    let unknown = pool.coord.handle_submit_share(&worker.worker_id, "j0-0", winner + 1).await;
     assert_eq!(unknown.reason.as_deref(), Some("stale or unknown job_id"));
     assert_eq!(node.state.lock().unwrap().submitted_at.len(), 1);
 
@@ -114,7 +114,7 @@ async fn winning_share_on_a_superseded_job_is_credited_but_never_submitted() {
     let dir = temp_dir("stale_block");
     let pool = start_pool(pool_config(&node.addr, &dir, &["--initial-share-diff", "1", "--min-share-diff", "1"])).await;
     let address = devnet_address();
-    let worker = pool.coord.register_worker(address.clone(), "rig".into(), "test".into(), 0);
+    let worker = pool.coord.register_worker(address.clone(), "rig".into(), "test".into());
     let old_job = pool.coord.current_job().unwrap();
     let winners = winning_nonces(&old_job, worker.nonce_range().0, 3);
     {
@@ -127,7 +127,7 @@ async fn winning_share_on_a_superseded_job_is_credited_but_never_submitted() {
     assert_ne!(pool.coord.current_job().unwrap().job_id, old_job.job_id);
 
     for nonce in winners {
-        let o = pool.coord.handle_submit_share(&worker.worker_id, &old_job.job_id, nonce, 0).await;
+        let o = pool.coord.handle_submit_share(&worker.worker_id, &old_job.job_id, nonce).await;
         assert!(o.accepted, "inside the 2 s grace a superseded job's share is still credited: {:?}", o.reason);
         assert!(!o.block_found);
     }
@@ -147,8 +147,8 @@ async fn pool_killed_after_submit_block_restarts_with_share_and_block_both_absen
     let other = devnet_address();
 
     let pool = start_pool(pool_config(&node.addr, &dir, &args)).await;
-    let worker = pool.coord.register_worker(address.clone(), "rig".into(), "test".into(), 0);
-    let helper = pool.coord.register_worker(other.clone(), "h".into(), "test".into(), 0);
+    let worker = pool.coord.register_worker(address.clone(), "rig".into(), "test".into());
+    let helper = pool.coord.register_worker(other.clone(), "h".into(), "test".into());
     let job = pool.coord.current_job().unwrap();
     let mut engine = scruple::pow::RandomXEngine::new();
     let mut losing = Vec::new();
@@ -162,7 +162,7 @@ async fn pool_killed_after_submit_block_restarts_with_share_and_block_both_absen
         n += 1;
     }
     for nonce in &losing {
-        let o = pool.coord.handle_submit_share(&helper.worker_id, &job.job_id, *nonce, 0).await;
+        let o = pool.coord.handle_submit_share(&helper.worker_id, &job.job_id, *nonce).await;
         assert!(o.accepted && !o.block_found);
     }
     let winner = winning_nonces(&job, worker.nonce_range().0, 1)[0];
@@ -180,7 +180,7 @@ async fn pool_killed_after_submit_block_restarts_with_share_and_block_both_absen
     let coord = Arc::clone(&pool.coord);
     let wid = worker.worker_id.clone();
     let job_id = job.job_id.clone();
-    let submitting = tokio::spawn(async move { coord.handle_submit_share(&wid, &job_id, winner, 0).await });
+    let submitting = tokio::spawn(async move { coord.handle_submit_share(&wid, &job_id, winner).await });
     tokio::task::spawn_blocking(move || entered_rx.recv().unwrap()).await.unwrap();
     submitting.abort();
     assert!(submitting.await.unwrap_err().is_cancelled());
@@ -195,10 +195,10 @@ async fn pool_killed_after_submit_block_restarts_with_share_and_block_both_absen
     assert!(restarted.coord.ledger.get_miner(&address).unwrap().is_none(), "the winning share must not be half written");
     assert_eq!(restarted.coord.ledger.get_miner(&other).unwrap().unwrap().accepted_shares, 3);
 
-    let w2 = restarted.coord.register_worker(other.clone(), "h".into(), "test".into(), 0);
+    let w2 = restarted.coord.register_worker(other.clone(), "h".into(), "test".into());
     let job2 = restarted.coord.current_job().unwrap();
     let next_winner = winning_nonces(&job2, w2.nonce_range().0, 1)[0];
-    let o = restarted.coord.handle_submit_share(&w2.worker_id, &job2.job_id, next_winner, 0).await;
+    let o = restarted.coord.handle_submit_share(&w2.worker_id, &job2.job_id, next_winner).await;
     assert!(o.block_found);
     let blocks = restarted.coord.ledger.list_blocks().unwrap();
     assert_eq!(blocks.len(), 1);
@@ -223,7 +223,7 @@ async fn share_sequence_replayed_in_the_old_order_gives_the_same_ledger_state() 
     let workers: Vec<_> = addresses
         .iter()
         .enumerate()
-        .map(|(i, a)| pool.coord.register_worker(a.clone(), format!("rig{i}"), "test".into(), 0))
+        .map(|(i, a)| pool.coord.register_worker(a.clone(), format!("rig{i}"), "test".into()))
         .collect();
     let mut next_nonce: Vec<u64> = workers.iter().map(|w| w.nonce_range().0).collect();
 
@@ -241,7 +241,7 @@ async fn share_sequence_replayed_in_the_old_order_gives_the_same_ledger_state() 
             .map_or(0, |s| s.accepted_work);
         let o = pool
             .coord
-            .handle_submit_share(&workers[w].worker_id, &job.job_id, next_nonce[w], 0)
+            .handle_submit_share(&workers[w].worker_id, &job.job_id, next_nonce[w])
             .await;
         next_nonce[w] += 1;
         if !o.accepted {

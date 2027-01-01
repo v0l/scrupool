@@ -20,6 +20,8 @@ An invalid first frame, a wrong protocol string or an address that is not valid 
 | `submit` | `req_id`, `job_id`, `nonce`, `hash_hex`, `reported_hps` |
 | `ping` | `ts`, `reported_hps` |
 
+The pool ignores `reported_hps`. Hashrate and share difficulty come only from accepted shares.
+
 `address` is the payout address. An empty `worker` becomes `default`. `hash_hex` is accepted but the pool recomputes the hash itself.
 
 ## Pool messages

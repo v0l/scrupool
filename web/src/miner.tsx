@@ -255,7 +255,7 @@ export function Miner() {
     navigate(`/miner/${encodeURIComponent(v)}`, true);
   };
 
-  const hashrate = result ? result.active_workers.reduce((sum, w) => sum + w.reported_hps, 0) : 0;
+  const hashrate = result ? result.active_workers.reduce((sum, w) => sum + w.hashrate_hps, 0) : 0;
   const workers = result ? mergeWorkers(result.active_workers, result.worker_totals ?? []) : [];
   const rejectPct =
     result && result.account.accepted_shares + result.account.rejected_shares > 0
@@ -298,7 +298,7 @@ export function Miner() {
       {result && result.found ? (
         <>
           <section class="stats">
-            <Stat label="Hashrate (reported)" value={formatHashrate(hashrate)} sub={`${result.active_workers.length} active workers`} />
+            <Stat label="Hashrate" value={formatHashrate(hashrate)} sub={`${result.active_workers.length} active workers`} />
             <Stat label="Pending balance" value={`${formatXsl(result.account.pending_grains)} XSL`} />
             <Stat label="Total paid" value={`${formatXsl(result.account.paid_grains)} XSL`} />
             <Stat

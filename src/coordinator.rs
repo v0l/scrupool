@@ -26,6 +26,7 @@ use crate::admin::controls::AdminControls;
 use crate::admin::churn::ChurnTracker;
 use crate::admin::metrics::PoolMetrics;
 use crate::config::PoolConfig;
+use crate::hashrate::WorkRate;
 use crate::redact::mask_address;
 use crate::verify::{verifier_count, VerifierPool};
 use crate::ledger::{
@@ -120,6 +121,8 @@ pub struct PublishedJob {
 }
 
 const DIFFICULTY_HISTORY_LEN: usize = 8;
+const RATE_TAU_SECS: u64 = 600;
+const LONG_RATE_TAU_SECS: u64 = 3_600;
 const VARDIFF_MIN_SAMPLES: u64 = 12;
 const VARDIFF_MIN_WINDOW_SECS: f64 = 60.0;
 const VARDIFF_DEADBAND_LOW: f64 = 0.67;
@@ -137,6 +140,7 @@ fn vardiff_decision(
     elapsed_secs: f64,
     target_secs: f64,
     min_diff: u64,
+    max_diff: u64,
 ) -> VardiffDecision {
     let keep = VardiffDecision { new_difficulty: None, restart_window: false };
     if window_shares == 0 {
@@ -156,7 +160,7 @@ fn vardiff_decision(
     if inside_deadband && !fast_flood {
         return VardiffDecision { new_difficulty: None, restart_window: true };
     }
-    let next = (((current as f64) * ratio).round() as u64).max(min_diff);
+    let next = (((current as f64) * ratio).round() as u64).clamp(min_diff, max_diff.max(min_diff));
     VardiffDecision {
         new_difficulty: (next != current).then_some(next),
         restart_window: true,
@@ -178,7 +182,7 @@ pub struct ConnectedWorker {
     pub address: String,
     pub worker_name: String,
     pub agent: String,
-    pub reported_hps: u64,
+    pub rate: WorkRate,
     pub share_difficulty: u64,
     pub difficulty_history: VecDeque<RetiredDifficulty>,
     pub rtt_samples: VecDeque<Duration>,
@@ -254,7 +258,7 @@ pub struct WorkerSummaryDto {
     pub worker_name: String,
     #[serde(default)]
     pub agent: String,
-    pub reported_hps: u64,
+    pub hashrate_hps: u64,
     pub share_difficulty: u64,
     pub best_difficulty: u64,
     #[serde(default)]
@@ -439,7 +443,7 @@ pub struct WorkerRow {
     pub address: String,
     pub worker_name: String,
     pub agent: String,
-    pub reported_hps: u64,
+    pub hashrate_hps: u64,
     pub share_difficulty: u64,
     pub connected_secs: u64,
     pub last_share_age_secs: u64,
@@ -518,7 +522,10 @@ struct CoordinatorInner {
     pool_round_work: u64,
     workers: HashMap<String, ConnectedWorker>,
     ip_counts: HashMap<String, usize>,
-    recent_shares: VecDeque<(u64, u64)>, // (timestamp_secs, difficulty)
+    recent_shares: VecDeque<u64>,
+    pool_rate: WorkRate,
+    pool_rate_long: WorkRate,
+    address_rates: HashMap<String, WorkRate>,
     hashrate_history: VecDeque<HashratePointDto>,
     last_history_sample_secs: u64,
     last_persisted_bucket: u64,
@@ -527,7 +534,7 @@ struct CoordinatorInner {
 
 impl CoordinatorInner {
     fn history_sample(&self, now_secs: u64) -> HistorySample {
-        let (hps_10m, _) = self.compute_hashrates(now_secs);
+        let (hps_10m, _) = self.compute_hashrates();
         let miners: HashSet<&str> = self.workers.values().map(|w| w.address.as_str()).collect();
         HistorySample {
             timestamp: now_secs,
@@ -538,63 +545,13 @@ impl CoordinatorInner {
         }
     }
 
-    fn compute_hashrates(&self, now_secs: u64) -> (u64, u64) {
-        let cutoff_10m = now_secs.saturating_sub(600);
-        let cutoff_1h = now_secs.saturating_sub(3600);
+    fn compute_hashrates(&self) -> (u64, u64) {
+        let now = Instant::now();
+        (self.pool_rate.hps(now), self.pool_rate_long.hps(now))
+    }
 
-        let mut sum_10m: u64 = 0;
-        let mut count_10m: usize = 0;
-        let mut first_10m: Option<u64> = None;
-
-        let mut sum_1h: u64 = 0;
-        let mut count_1h: usize = 0;
-        let mut first_1h: Option<u64> = None;
-
-        for &(ts, diff) in &self.recent_shares {
-            if ts >= cutoff_1h {
-                sum_1h = sum_1h.saturating_add(diff);
-                count_1h += 1;
-                if first_1h.is_none() {
-                    first_1h = Some(ts);
-                }
-            }
-            if ts >= cutoff_10m {
-                sum_10m = sum_10m.saturating_add(diff);
-                count_10m += 1;
-                if first_10m.is_none() {
-                    first_10m = Some(ts);
-                }
-            }
-        }
-
-        let reported_sum: u64 = self.workers.values().map(|w| w.reported_hps).sum();
-        let hps_10m = if count_10m >= 2 {
-            let win = first_10m
-                .map(|t| now_secs.saturating_sub(t).clamp(20, 600))
-                .unwrap_or(600);
-            let s = sum_10m / win;
-            if s > 0 {
-                s
-            } else {
-                reported_sum
-            }
-        } else {
-            reported_sum
-        };
-        let hps_1h = if count_1h >= 2 {
-            let win = first_1h
-                .map(|t| now_secs.saturating_sub(t).clamp(20, 3600))
-                .unwrap_or(3600);
-            let s = sum_1h / win;
-            if s > 0 {
-                s
-            } else {
-                hps_10m
-            }
-        } else {
-            hps_10m
-        };
-        (hps_10m, hps_1h)
+    fn address_hps(&self, address: &str) -> u64 {
+        self.address_rates.get(address).map_or(0, |rate| rate.hps(Instant::now()))
     }
 
     fn record_history_sample_if_due(&mut self, now_secs: u64) {
@@ -603,7 +560,11 @@ impl CoordinatorInner {
         {
             return;
         }
-        let (hps_10m, _) = self.compute_hashrates(now_secs);
+        let (hps_10m, _) = self.compute_hashrates();
+        let now = Instant::now();
+        let workers = &self.workers;
+        self.address_rates
+            .retain(|address, rate| rate.hps(now) > 0 || workers.values().any(|w| &w.address == address));
         self.hashrate_history.push_back(HashratePointDto {
             timestamp: now_secs,
             hashrate_hps: hps_10m,
@@ -899,6 +860,9 @@ impl PoolCoordinator {
                 workers: HashMap::new(),
                 ip_counts: HashMap::new(),
                 recent_shares: VecDeque::with_capacity(2048),
+                pool_rate: WorkRate::new(RATE_TAU_SECS, Instant::now()),
+                pool_rate_long: WorkRate::new(LONG_RATE_TAU_SECS, Instant::now()),
+                address_rates: HashMap::new(),
                 hashrate_history: VecDeque::with_capacity(256),
                 last_history_sample_secs: 0,
                 last_persisted_bucket: 0,
@@ -1013,7 +977,6 @@ impl PoolCoordinator {
         address: String,
         worker_name: String,
         agent: String,
-        reported_hps: u64,
     ) -> ConnectedWorker {
         let mut slot = (self.next_slot.fetch_add(1, Ordering::Relaxed) % ((1u64 << 23) - 1)) + 1;
         if slot == 0 {
@@ -1027,13 +990,6 @@ impl PoolCoordinator {
             .initial_share_diff
             .max(self.controls.min_share_diff())
             .max(1);
-        let start_diff = if reported_hps > 0 {
-            reported_hps
-                .saturating_mul(self.controls.target_share_secs().max(5))
-                .max(self.controls.min_share_diff().max(1))
-        } else {
-            base_diff
-        };
         let address = canonicalize_pool_address(&address, self.config.network)
             .unwrap_or_else(|_| address.trim().to_owned());
         let now = Instant::now();
@@ -1043,8 +999,8 @@ impl PoolCoordinator {
             address,
             worker_name,
             agent,
-            reported_hps,
-            share_difficulty: start_diff,
+            rate: WorkRate::new(RATE_TAU_SECS, now),
+            share_difficulty: base_diff,
             difficulty_history: VecDeque::new(),
             rtt_samples: VecDeque::new(),
             diff_changed_at: now,
@@ -1054,11 +1010,14 @@ impl PoolCoordinator {
             window_shares: 0,
             window_started: now,
         };
-        self.inner
-            .lock()
-            .unwrap()
-            .workers
-            .insert(worker_id, w.clone());
+        {
+            let mut guard = self.inner.lock().unwrap();
+            guard
+                .address_rates
+                .entry(w.address.clone())
+                .or_insert_with(|| WorkRate::new(RATE_TAU_SECS, now));
+            guard.workers.insert(worker_id, w.clone());
+        }
         self.metrics.record_worker_registered();
         w
     }
@@ -1081,23 +1040,12 @@ impl PoolCoordinator {
         self.inner.lock().unwrap().workers.remove(worker_id);
     }
 
-    pub fn update_worker_hps(&self, worker_id: &str, reported_hps: u64) -> Option<u64> {
-        let target_secs = self.controls.target_share_secs().max(5);
-        let min_d = self.controls.min_share_diff().max(1);
+    pub fn set_worker_difficulty(&self, worker_id: &str, difficulty: u64) {
         if let Some(w) = self.inner.lock().unwrap().workers.get_mut(worker_id) {
-            w.reported_hps = reported_hps;
-            if reported_hps > 0 && w.round_best_diff == 0 && w.window_shares == 0 {
-                let ideal = reported_hps.saturating_mul(target_secs).max(min_d);
-                if ideal.saturating_mul(2) < w.share_difficulty
-                    || ideal > w.share_difficulty.saturating_mul(2)
-                {
-                    w.set_share_difficulty(ideal);
-                    w.window_started = Instant::now();
-                    return Some(ideal);
-                }
-            }
+            w.set_share_difficulty(difficulty.max(1));
+            w.window_shares = 0;
+            w.window_started = Instant::now();
         }
-        None
     }
 
     pub fn current_job(&self) -> Option<BlockTemplateJob> {
@@ -1126,7 +1074,7 @@ impl PoolCoordinator {
                 address: w.address.clone(),
                 worker_name: w.worker_name.clone(),
                 agent: w.agent.clone(),
-                reported_hps: w.reported_hps,
+                hashrate_hps: w.rate.hps(Instant::now()),
                 share_difficulty: w.share_difficulty,
                 connected_secs: w.connected_at.elapsed().as_secs(),
                 last_share_age_secs: w.last_share_at.elapsed().as_secs(),
@@ -1142,7 +1090,7 @@ impl PoolCoordinator {
             .unwrap()
             .recent_shares
             .iter()
-            .filter(|(ts, _)| *ts >= since_secs)
+            .filter(|ts| **ts >= since_secs)
             .count() as u64
     }
 
@@ -1509,10 +1457,9 @@ impl PoolCoordinator {
         worker_id: &str,
         job_id: &str,
         nonce: u64,
-        reported_hps: u64,
     ) -> ShareSubmitOutcome {
         let mut times = ShareStageTimes::default();
-        self.submit_share_timed(worker_id, job_id, nonce, reported_hps, &mut times)
+        self.submit_share_timed(worker_id, job_id, nonce, &mut times)
             .await
     }
 
@@ -1521,12 +1468,11 @@ impl PoolCoordinator {
         worker_id: &str,
         job_id: &str,
         nonce: u64,
-        reported_hps: u64,
         times: &mut ShareStageTimes,
     ) -> ShareSubmitOutcome {
         let started = Instant::now();
         let outcome = self
-            .submit_share_stages(worker_id, job_id, nonce, reported_hps, started, times)
+            .submit_share_stages(worker_id, job_id, nonce, started, times)
             .await;
         times.total = started.elapsed();
         tracing::debug!(
@@ -1613,7 +1559,6 @@ impl PoolCoordinator {
         worker_id: &str,
         job_id: &str,
         nonce: u64,
-        reported_hps: u64,
         started: Instant,
         times: &mut ShareStageTimes,
     ) -> ShareSubmitOutcome {
@@ -1633,7 +1578,6 @@ impl PoolCoordinator {
                     reason: Some("unknown worker session".into()),
                 };
             };
-            w.reported_hps = reported_hps;
             let (ns, ne) = w.nonce_range();
             let worker_snap = w.clone();
 
@@ -1871,13 +1815,21 @@ impl PoolCoordinator {
             guard.round_shares = guard.round_shares.saturating_add(1);
             guard.pool_round_shares = guard.pool_round_shares.saturating_add(1);
             guard.pool_round_work = guard.pool_round_work.saturating_add(credited_diff.max(1));
-            guard.recent_shares.push_back((now_secs, credited_diff));
+            guard.recent_shares.push_back(now_secs);
+            let now = Instant::now();
+            guard.pool_rate.add(credited_diff, now);
+            guard.pool_rate_long.add(credited_diff, now);
+            guard
+                .address_rates
+                .entry(worker.address.clone())
+                .or_insert_with(|| WorkRate::new(RATE_TAU_SECS, now))
+                .add(credited_diff, now);
             let cutoff = now_secs.saturating_sub(3_600);
             while guard.recent_shares.len() > 16_384
                 || guard
                     .recent_shares
                     .front()
-                    .is_some_and(|(ts, _)| *ts < cutoff)
+                    .is_some_and(|ts| *ts < cutoff)
             {
                 guard.recent_shares.pop_front();
             }
@@ -1887,7 +1839,10 @@ impl PoolCoordinator {
             let nd = if let Some(w) = guard.workers.get_mut(worker_id) {
                 w.last_share_at = Instant::now();
                 w.round_best_diff = w.round_best_diff.max(roll_diff);
-                w.window_shares += 1;
+                w.rate.add(credited_diff, Instant::now());
+                if started >= w.window_started {
+                    w.window_shares += 1;
+                }
                 let elapsed = w.window_started.elapsed().as_secs_f64();
                 let decision = vardiff_decision(
                     w.share_difficulty,
@@ -1895,6 +1850,7 @@ impl PoolCoordinator {
                     elapsed,
                     target_secs,
                     min_d,
+                    network_work,
                 );
                 if let Some(new_diff) = decision.new_difficulty {
                     w.set_share_difficulty(new_diff);
@@ -2130,7 +2086,7 @@ impl PoolCoordinator {
             net_last_blk_ts,
         ) = {
             let guard = self.inner.lock().unwrap();
-            let (h10, h1h) = guard.compute_hashrates(now_secs);
+            let (h10, h1h) = guard.compute_hashrates();
             let workers_list: Vec<ConnectedWorker> = guard.workers.values().cloned().collect();
             (
                 guard.chain_height,
@@ -2165,7 +2121,7 @@ impl PoolCoordinator {
                     address_short: short_addr(&w.address),
                     worker_name: w.worker_name.clone(),
                     agent: sanitize_agent(&w.agent),
-                    reported_hps: w.reported_hps,
+                    hashrate_hps: w.rate.hps(Instant::now()),
                     share_difficulty: w.share_difficulty,
                     best_difficulty: w.round_best_diff,
                     connected_secs: w.connected_at.elapsed().as_secs(),
@@ -2189,11 +2145,15 @@ impl PoolCoordinator {
                 .then_with(|| b.accepted_shares.cmp(&a.accepted_shares))
         });
 
-        let mut live_hps: HashMap<&str, u64> = HashMap::new();
+        let live_hps: HashMap<&str, u64> = {
+            let guard = self.inner.lock().unwrap();
+            workers
+                .iter()
+                .map(|w| (w.address.as_str(), guard.address_hps(&w.address)))
+                .collect()
+        };
         let mut live_workers: HashMap<&str, usize> = HashMap::new();
         for w in &workers {
-            let e = live_hps.entry(w.address.as_str()).or_insert(0);
-            *e = e.saturating_add(w.reported_hps);
             *live_workers.entry(w.address.as_str()).or_insert(0) += 1;
         }
         let sparklines = self.miner_sparklines(&miners);
@@ -2332,14 +2292,14 @@ impl PoolCoordinator {
                     address_short: short_addr(&w.address),
                     worker_name: w.worker_name.clone(),
                     agent: sanitize_agent(&w.agent),
-                    reported_hps: w.reported_hps,
+                    hashrate_hps: w.rate.hps(Instant::now()),
                     share_difficulty: w.share_difficulty,
                     best_difficulty: w.round_best_diff,
                     connected_secs: w.connected_at.elapsed().as_secs(),
                 })
                 .collect();
-            let mh: u64 = list.iter().map(|w| w.reported_hps).sum();
-            let ph: u64 = guard.workers.values().map(|w| w.reported_hps).sum();
+            let mh = guard.address_hps(&canon);
+            let ph = guard.compute_hashrates().0;
             (list, mh, ph)
         };
 
@@ -2471,33 +2431,33 @@ mod tests {
     fn vardiff_ignores_normal_share_time_noise() {
         let target = 20.0;
         for (shares, secs) in [(12u64, 200.0), (12, 300.0), (15, 300.0), (30, 600.0), (20, 400.0)] {
-            let d = vardiff_decision(1000, shares, secs, target, 4);
+            let d = vardiff_decision(1000, shares, secs, target, 4, u64::MAX);
             assert_eq!(d.new_difficulty, None, "{shares} shares in {secs}s");
         }
     }
 
     #[test]
     fn vardiff_waits_for_enough_shares_before_adjusting() {
-        let d = vardiff_decision(1000, 4, 30.0, 20.0, 4);
+        let d = vardiff_decision(1000, 4, 30.0, 20.0, 4, u64::MAX);
         assert_eq!(d, VardiffDecision { new_difficulty: None, restart_window: false });
-        let d = vardiff_decision(1000, 11, 90.0, 20.0, 4);
+        let d = vardiff_decision(1000, 11, 90.0, 20.0, 4, u64::MAX);
         assert_eq!(d.new_difficulty, None);
         assert!(!d.restart_window);
     }
 
     #[test]
     fn vardiff_moves_when_rate_is_far_off_target() {
-        let slow = vardiff_decision(1000, 12, 600.0, 20.0, 4);
+        let slow = vardiff_decision(1000, 12, 600.0, 20.0, 4, u64::MAX);
         assert_eq!(slow.new_difficulty, Some(500));
-        let fast = vardiff_decision(1000, 12, 120.0, 20.0, 4);
+        let fast = vardiff_decision(1000, 12, 120.0, 20.0, 4, u64::MAX);
         assert_eq!(fast.new_difficulty, Some(2000));
-        let flood = vardiff_decision(1000, 8, 8.0, 20.0, 4);
+        let flood = vardiff_decision(1000, 8, 8.0, 20.0, 4, u64::MAX);
         assert_eq!(flood.new_difficulty, Some(8000));
     }
 
     #[test]
     fn vardiff_starved_worker_steps_down_and_respects_minimum() {
-        let d = vardiff_decision(6, 1, 100.0, 20.0, 4);
+        let d = vardiff_decision(6, 1, 100.0, 20.0, 4, u64::MAX);
         assert_eq!(d.new_difficulty, Some(4));
     }
 
@@ -2638,7 +2598,7 @@ mod tests {
         let coord = PoolCoordinator::open(cfg).unwrap();
         assert_eq!(coord.active_fee_address().as_deref(), Some(bech.as_str()));
 
-        let w = coord.register_worker(legacy.clone(), "rig1".into(), "scruple-cli".into(), 1200);
+        let w = coord.register_worker(legacy.clone(), "rig1".into(), "scruple-cli".into());
         assert_eq!(w.address, bech);
         coord
             .ledger

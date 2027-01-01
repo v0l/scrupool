@@ -16,7 +16,7 @@ export interface WorkerSummary {
   address_short: string;
   worker_name: string;
   agent: string;
-  reported_hps: number;
+  hashrate_hps: number;
   share_difficulty: number;
   best_difficulty: number;
   connected_secs: number;
