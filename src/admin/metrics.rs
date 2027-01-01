@@ -78,6 +78,8 @@ pub struct PoolMetrics {
     accepted: AtomicU64,
     rejected: [AtomicU64; RejectReason::ALL.len()],
     latency_micros_log2: [AtomicU64; LATENCY_BUCKETS],
+    latency_micros_sum: AtomicU64,
+    queue_wait_micros_sum: AtomicU64,
     worker_registrations: AtomicU64,
     disconnects: [AtomicU64; SessionEnd::ALL.len()],
     read_errors: [AtomicU64; ReadErrorKind::ALL.len()],
@@ -89,6 +91,8 @@ impl Default for PoolMetrics {
             accepted: AtomicU64::new(0),
             rejected: std::array::from_fn(|_| AtomicU64::new(0)),
             latency_micros_log2: std::array::from_fn(|_| AtomicU64::new(0)),
+            latency_micros_sum: AtomicU64::new(0),
+            queue_wait_micros_sum: AtomicU64::new(0),
             worker_registrations: AtomicU64::new(0),
             disconnects: std::array::from_fn(|_| AtomicU64::new(0)),
             read_errors: std::array::from_fn(|_| AtomicU64::new(0)),
@@ -144,6 +148,55 @@ impl PoolMetrics {
     pub fn record_verify_latency(&self, took: Duration) {
         let micros = took.as_micros().min(u128::from(u64::MAX)) as u64;
         self.latency_micros_log2[bucket_of(micros)].fetch_add(1, Ordering::Relaxed);
+        self.latency_micros_sum.fetch_add(micros, Ordering::Relaxed);
+    }
+
+    pub fn record_queue_wait(&self, took: Duration) {
+        let micros = took.as_micros().min(u128::from(u64::MAX)) as u64;
+        self.queue_wait_micros_sum.fetch_add(micros, Ordering::Relaxed);
+    }
+
+    pub fn render_prometheus(&self, queue_depth: usize, verifiers: usize, workers: usize) -> String {
+        let s = self.snapshot();
+        let seconds = |micros: u64| micros as f64 / 1e6;
+        let mut out = String::new();
+        let mut family = |name: &str, kind: &str, samples: Vec<(String, String)>| {
+            out.push_str(&format!("# TYPE {name} {kind}\n"));
+            for (suffix, value) in samples {
+                out.push_str(&format!("{name}{suffix} {value}\n"));
+            }
+        };
+        let one = |value: String| vec![(String::new(), value)];
+        let labelled = |label: &str, rows: &[RejectCount]| {
+            rows.iter()
+                .map(|r| (format!("{{{label}=\"{}\"}}", r.reason), r.count.to_string()))
+                .collect::<Vec<_>>()
+        };
+        family("scrupool_verify_queue_depth", "gauge", one(queue_depth.to_string()));
+        family("scrupool_verifiers", "gauge", one(verifiers.to_string()));
+        family("scrupool_workers_connected", "gauge", one(workers.to_string()));
+        family("scrupool_shares_accepted_total", "counter", one(s.accepted.to_string()));
+        family("scrupool_shares_rejected_total", "counter", labelled("reason", &s.rejects_by_reason));
+        family("scrupool_disconnects_total", "counter", labelled("reason", &s.disconnects_by_reason));
+        family("scrupool_read_errors_total", "counter", labelled("kind", &s.read_errors_by_kind));
+        family("scrupool_worker_registrations_total", "counter", one(s.worker_registrations.to_string()));
+        family(
+            "scrupool_verify_queue_wait_seconds_total",
+            "counter",
+            one(seconds(self.queue_wait_micros_sum.load(Ordering::Relaxed)).to_string()),
+        );
+        let mut cumulative = 0;
+        let mut latency = Vec::new();
+        for (bucket, count) in self.latency_micros_log2.iter().enumerate() {
+            cumulative += count.load(Ordering::Relaxed);
+            let le = seconds(bucket_upper_micros(bucket));
+            latency.push((format!("_bucket{{le=\"{le}\"}}"), cumulative.to_string()));
+        }
+        latency.push(("_bucket{le=\"+Inf\"}".into(), cumulative.to_string()));
+        latency.push(("_sum".into(), seconds(self.latency_micros_sum.load(Ordering::Relaxed)).to_string()));
+        latency.push(("_count".into(), cumulative.to_string()));
+        family("scrupool_verify_latency_seconds", "histogram", latency);
+        out
     }
 
     pub fn record_worker_registered(&self) {

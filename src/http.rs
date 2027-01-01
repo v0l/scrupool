@@ -56,6 +56,7 @@ pub fn prepare_accepted_socket(socket: &mut tokio::net::TcpStream) {
 fn api_router(coord: Arc<PoolCoordinator>) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
+        .route("/metrics", get(metrics_handler))
         .route("/ws", get(ws_handler))
         .route("/ws/pool", get(ws_handler))
         .route("/api/v1/stats", get(stats_handler))
@@ -66,6 +67,14 @@ fn api_router(coord: Arc<PoolCoordinator>) -> Router {
         .route("/api/v1/miner/{address}/history", get(miner_history_handler))
         .route("/api/v1/miner/{address}/earnings", get(miner_earnings_handler))
         .with_state(coord)
+}
+
+async fn metrics_handler(State(coord): State<Arc<PoolCoordinator>>) -> impl IntoResponse {
+    let verifiers = coord.verifiers();
+    let body = coord
+        .metrics
+        .render_prometheus(verifiers.waiting(), verifiers.capacity(), coord.worker_count());
+    ([(axum::http::header::CONTENT_TYPE, "text/plain; version=0.0.4")], body)
 }
 
 async fn healthz() -> impl IntoResponse {

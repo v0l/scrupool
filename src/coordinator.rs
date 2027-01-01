@@ -1063,6 +1063,10 @@ impl PoolCoordinator {
         w
     }
 
+    pub fn worker_count(&self) -> usize {
+        self.inner.lock().unwrap().workers.len()
+    }
+
     pub fn connected_workers_for(&self, address: &str) -> usize {
         self.inner
             .lock()
@@ -1553,6 +1557,7 @@ impl PoolCoordinator {
             }
         }
         if !times.randomx_hash.is_zero() {
+            self.metrics.record_queue_wait(times.verify_permit_wait);
             self.metrics
                 .record_verify_latency(times.verify_permit_wait + times.randomx_hash);
         }
