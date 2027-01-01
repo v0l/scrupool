@@ -835,6 +835,7 @@ impl PoolCoordinator {
             config.max_conns_per_ip as u64,
             config.worker_idle_floor().as_secs().saturating_mul(config.max_conns_per_ip as u64),
         );
+        let config_full_mem = config.verify_full_mem;
         Ok(Arc::new(Self {
             config,
             params,
@@ -868,7 +869,7 @@ impl PoolCoordinator {
                 last_persisted_bucket: 0,
                 network: NetworkPulseState::default(),
             }),
-            verifiers: VerifierPool::new(verifier_capacity),
+            verifiers: VerifierPool::new(verifier_capacity).with_full_mem(config_full_mem),
             next_slot: AtomicU64::new(1),
             next_job_seq: AtomicU64::new(1),
         }))
@@ -1394,6 +1395,7 @@ impl PoolCoordinator {
         let job_id = format!("j{height}-{seq}");
         let logged_job_id = job_id.clone();
 
+        self.verifiers.prepare(seed);
         let new_job = BlockTemplateJob {
             job_id,
             height,

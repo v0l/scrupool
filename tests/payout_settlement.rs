@@ -112,6 +112,7 @@ impl Harness {
             payout_cooldown_secs: cooldown_secs,
             trusted_proxies: Vec::new(),
         verify_threads: 0,
+        verify_full_mem: false,
             keepalive_secs: 15,
         missed_keepalives: 6,
             wallet_passphrase: None,

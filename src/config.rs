@@ -103,6 +103,10 @@ pub struct PoolConfig {
     #[arg(long, env = "SCRUPLE_POOL_VERIFY_THREADS", default_value_t = 0)]
     pub verify_threads: usize,
 
+    /// Verify shares against a full RandomX dataset: several times faster when shares arrive in bursts, needs about 2.1 GB more memory
+    #[arg(long, env = "SCRUPLE_POOL_VERIFY_FULL_MEM", default_value_t = false, action = clap::ArgAction::Set)]
+    pub verify_full_mem: bool,
+
     /// Payout & maturity check interval in seconds
     #[arg(long, env = "SCRUPLE_POOL_PAYOUT_INTERVAL_SECS", default_value_t = 15)]
     pub payout_interval_secs: u64,
@@ -242,7 +246,7 @@ impl PoolConfig {
     }
 }
 
-pub const KNOWN_CONFIG_KEYS: [&str; 34] = [
+pub const KNOWN_CONFIG_KEYS: [&str; 35] = [
     "network",
     "listen",
     "data_dir",
@@ -263,6 +267,7 @@ pub const KNOWN_CONFIG_KEYS: [&str; 34] = [
     "max_conns_per_ip",
     "template_poll_ms",
     "verify_threads",
+    "verify_full_mem",
     "payout_interval_secs",
     "trusted_proxies",
     "payout_cooldown_secs",
@@ -346,7 +351,7 @@ fn explicit_keys(args: &[String]) -> Vec<String> {
 }
 
 fn env_key_of(flag: &str) -> Option<&'static str> {
-    let pairs: [(&str, &str); 34] = [
+    let pairs: [(&str, &str); 35] = [
         ("--network", "network"),
         ("--listen", "listen"),
         ("--data-dir", "data_dir"),
@@ -367,6 +372,7 @@ fn env_key_of(flag: &str) -> Option<&'static str> {
         ("--max-conns-per-ip", "max_conns_per_ip"),
         ("--template-poll-ms", "template_poll_ms"),
         ("--verify-threads", "verify_threads"),
+        ("--verify-full-mem", "verify_full_mem"),
         ("--payout-interval-secs", "payout_interval_secs"),
         ("--trusted-proxies", "trusted_proxies"),
         ("--payout-cooldown-secs", "payout_cooldown_secs"),
@@ -392,7 +398,7 @@ fn env_set() -> BTreeSet<String> {
         "--site-url", "--web-dir", "--fee-bps", "--fee-address", "--fee-address-file",
         "--min-payout-grains", "--pplns-shares", "--pplns-window-factor", "--initial-share-diff",
         "--min-share-diff", "--target-share-secs", "--max-conns-per-ip", "--template-poll-ms",
-        "--verify-threads", "--payout-interval-secs", "--trusted-proxies", "--payout-cooldown-secs",
+        "--verify-threads", "--verify-full-mem", "--payout-interval-secs", "--trusted-proxies", "--payout-cooldown-secs",
         "--keepalive-secs", "--missed-keepalives", "--wallet-passphrase", "--expose-public-miners",
         "--admin-pubkeys", "--admin-window-secs", "--admin-web-dir", "--log-level", "--log-file", "--log-keep-days", "--log-free-share",
     ] {
@@ -534,6 +540,7 @@ pub fn render_effective(config: &PoolConfig) -> Result<String, String> {
     push("max_conns_per_ip", config.max_conns_per_ip.to_string());
     push("template_poll_ms", config.template_poll_ms.to_string());
     push("verify_threads", config.verify_threads.to_string());
+    push("verify_full_mem", config.verify_full_mem.to_string());
     push("payout_interval_secs", config.payout_interval_secs.to_string());
     push("trusted_proxies", config.trusted_proxies.join(","));
     push("payout_cooldown_secs", config.payout_cooldown_secs.to_string());

@@ -18,6 +18,8 @@ pub struct VerifierPool {
     verifier: Arc<SharedVerifier>,
     capacity: usize,
     waiting: std::sync::atomic::AtomicUsize,
+    full_mem: bool,
+    preparing: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl VerifierPool {
@@ -28,7 +30,35 @@ impl VerifierPool {
             verifier: Arc::new(SharedVerifier::new()),
             capacity,
             waiting: std::sync::atomic::AtomicUsize::new(0),
+            full_mem: false,
+            preparing: Arc::default(),
         }
+    }
+
+    pub fn with_full_mem(mut self, full_mem: bool) -> Self {
+        self.full_mem = full_mem;
+        self
+    }
+
+    pub fn dataset_seed(&self) -> Option<Hash32> {
+        self.verifier.dataset_seed()
+    }
+
+    pub fn prepare(&self, seed: Hash32) {
+        use std::sync::atomic::Ordering::SeqCst;
+        if !self.full_mem || self.dataset_seed() == Some(seed) || self.preparing.swap(true, SeqCst) {
+            return;
+        }
+        let verifier = Arc::clone(&self.verifier);
+        let preparing = Arc::clone(&self.preparing);
+        tokio::task::spawn_blocking(move || {
+            let started = std::time::Instant::now();
+            match verifier.prepare_dataset(seed) {
+                Ok(()) => tracing::info!(took_secs = started.elapsed().as_secs(), "full memory verify dataset ready"),
+                Err(e) => tracing::error!(%e, "full memory verify dataset failed, staying in light mode"),
+            }
+            preparing.store(false, SeqCst);
+        });
     }
 
     pub fn waiting(&self) -> usize {
@@ -111,6 +141,28 @@ mod tests {
             assert_eq!(t.await.unwrap(), reference);
         }
         assert_eq!(pool.cache_builds(), 1);
+    }
+
+    #[tokio::test]
+    async fn no_dataset_is_built_unless_full_memory_is_asked_for() {
+        let pool = VerifierPool::new(1);
+        pool.prepare([9u8; 32]);
+        assert_eq!(pool.dataset_seed(), None);
+        assert!(!pool.preparing.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    #[ignore = "needs about 2.3 GB of RAM"]
+    async fn full_memory_builds_the_dataset_for_the_seed_in_the_background() {
+        let pool = VerifierPool::new(1).with_full_mem(true);
+        pool.prepare([9u8; 32]);
+        pool.prepare([9u8; 32]);
+        while pool.dataset_seed() != Some([9u8; 32]) {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+        let mut lease = pool.checkout().await;
+        let hash = lease.hash_header([9u8; 32], sample_header()).await.unwrap().unwrap();
+        assert_eq!(hash, RandomXEngine::new().hash_header([9u8; 32], &sample_header()).unwrap());
     }
 
     #[tokio::test]
