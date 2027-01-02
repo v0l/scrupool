@@ -2,7 +2,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-repo="https://github.com/v0l/scruple.git"
+repo="https://github.com/scruple-money/scruple.git"
 
 toml_rev="$(sed -n 's|^scruple = {.*git = "'"$repo"'".*rev = "\([0-9a-f]\{40\}\)".*|\1|p' "$root/Cargo.toml")"
 lock_rev="$(sed -n 's|^source = "git+'"$repo"'?rev=[0-9a-f]*#\([0-9a-f]\{40\}\)"|\1|p' "$root/Cargo.lock")"
